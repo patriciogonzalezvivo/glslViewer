@@ -71,14 +71,50 @@ Most getters/setters follow the pattern **"no args → print current value, with
 
 | Command | Description |
 |---|---|
-| `models[,clear]` | Print all model names, or clear all loaded models. |
-| `model,<name>[,<x>,<y>,<z>]` | Print a model's info/defines, or set its position. |
+| `models[,clear\|reset]` | Print all model names; `clear` unloads every model (their `model,...` properties are kept and re-applied if they load again); `reset` forgets every `model,...` property, restoring each model's transform and defines. |
+| `model,<name>` | Print a model's info: VBO, defines, final transform, per-model textures/uniforms, visibility. `<name>` can be a single model or a whole file (see below). |
+| `model,<name>,load,<path>` | Load a geometry file under its own name, so the same file can be placed several times (instances). Reloaded on file change. Blocks until loaded when run from the console. |
+| `model,<name>,position[,<x>,<y>,<z>]` | Get/set position. The legacy form `model,<name>,<x>,<y>,<z>` still works. |
+| `model,<name>,rotation[,<rx>,<ry>,<rz>]` | Get/set rotation as Euler angles in degrees (XYZ order). With 4 values `<qx>,<qy>,<qz>,<qw>` sets a quaternion; getting always prints a quaternion. |
+| `model,<name>,scale[,<s>\|<sx>,<sy>,<sz>]` | Get/set uniform or per-axis scale. |
+| `model,<name>,matrix[,<16 floats>\|identity]` | Get/set the *base* matrix (column-major), applied first, before scale/rotation/position. Useful to fix a file's frame or recentre it. |
+| `model,<name>,transform` | Print the final model matrix (read only). Composition: `position * rotation * scale * matrix`. |
+| `model,<name>,define[,<KEY>[,<VALUE>]]` | Add a `#define` only for this model (value may contain commas, e.g. `vec3(1.0,0.4,0.4)`); no key lists them. |
+| `model,<name>,undefine,<KEY>` | Remove a per-model define. |
+| `model,<name>,texture[,<u_name>,<path>]` | This model samples `<path>` as `<u_name>`, overriding a scene texture of the same name; no args lists them. |
+| `model,<name>,untexture,<u_name>` | Remove a per-model texture. |
+| `model,<name>,uniform[,<u_name>,<v1>[,...]]` | Per-model uniform: 1–4 values (float/vecN), 9 (mat3) or 16 (mat4, column-major); no args lists them. |
+| `model,<name>,ununiform,<u_name>` | Remove a per-model uniform. |
+| `model,<name>,visible[,on\|off\|toggle]` | Show/hide the model in every pass (color, normal, position, buffers, shadows, debug). |
+| `model,<name>,transparent[,on\|off\|toggle]` | Draw the mesh in the blended pass (alpha blend, no depth write). Splats are always blended. |
+| `model,<name>,reset` | Forget everything set on `<name>`: transform back to identity, its defines removed. |
 | `materials` / `material,<name>` | List materials, or print a material's defines. |
 | `origin[,<x>,<y>,<z>]` | Get or set the scene origin. |
 | `generate_sdf[,<padding>[,<resolution>]]` | Build a 3D SDF texture of loaded models (default padding 0.01, resolution 6). |
 | `bboxes[,on\|off]` | Show/hide model bounding boxes. |
 | `axis[,on\|off]` | Show/hide the axis gizmo. |
 | `grid[,on\|off]` | Show/hide the grid. |
+
+**How `model,<name>,...` works**
+
+- `<name>` is normalised like model names (lowercase, underscores), so `Skull-B` targets `skull_b`.
+- A name targets either one model, or — as a group — every sub-model the file loaded under that name
+  (e.g. `skull` → `skull_bottom`, `skull_top`). Groups come from file ownership, not name prefixes, so `skull`
+  never affects an instance called `skull_b`. When both a group and an exact model match, they compose like a
+  scene graph: file first, then the model.
+- Properties are stored by name and re-applied after every (re)load, after `models,clear`, or when the model is
+  loaded later, so they can be set before the model exists. Defines set with `-D`/`define` before a model
+  loads also apply to it.
+- Blended models (splats and `transparent,on` meshes) are drawn after opaque ones, sorted back to front by
+  the camera distance to their transformed bounding-box center.
+- Scene center/area (and so the default camera framing) follow the *transformed* bounding boxes.
+
+Example:
+
+```
+glslViewer assets/skull.obj -e model,skull_b,load,assets/skull.obj \
+    -e model,skull_b,position,0.3,0,0 -e model,skull_b,rotation,0,45,0 -e model,skull_b,define,TINT,vec3(1.0,0.4,0.4)
+```
 
 ### Procedural geometry (replace the loaded geometry)
 

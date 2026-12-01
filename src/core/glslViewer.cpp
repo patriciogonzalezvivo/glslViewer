@@ -5,6 +5,9 @@
 #include <fstream>
 #include <math.h>
 #include <memory>
+#include <set>
+#include <thread>
+#include <chrono>
 
 #include "tools/job.h"
 #include "tools/text.h"
@@ -47,6 +50,13 @@ static std::string geomPrefix(const std::string& _path) {
     if (!ext.empty() && base.size() > ext.size() + 1)
         base = base.substr(0, base.size() - ext.size() - 1);
     return vera::toLower( vera::toUnderscore( vera::purifyString(base) ) );
+}
+
+// Name a geometry file loads under: its explicit name (instances), else its filename.
+std::string GlslViewer::geometryName(const WatchFile& _file) {
+    if (!_file.name.empty())
+        return vera::toLower( vera::toUnderscore( vera::purifyString(_file.name) ) );
+    return geomPrefix(_file.path);
 }
 
 // ------------------------------------------------------------------------- CONTRUCTOR
@@ -1814,14 +1824,21 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
         else if (values.size() == 2) {
             if ( values[1] == "clear") {
                 uniforms.clearModels();
+                m_geom_models.clear();
+                m_sceneRender.clearModelGroups();
                 m_sceneRender.clearScene();
+                return true;
+            }
+            // Forget every `model,<name>,...` property (transforms back to identity)
+            else if ( values[1] == "reset") {
+                m_sceneRender.resetModelProps(uniforms);
                 return true;
             }
         }
         
         return false;
     },
-    "models[,clear]", "print all or clear all loaded models."));
+    "models[,clear|reset]", "print all models, clear (unload) them all, or reset every model's transform/defines/flags."));
 
     _commands.push_back(Command("generate_sdf", [&](const std::string& _line) { 
         if (hasGeometry()) {
@@ -2003,7 +2020,7 @@ void GlslViewer::loadAssets(WatchFileList &_files) {
         bool anySplat = false;
         for (size_t i = 0; i < geom_indices.size(); i++) {
             const std::string& path = _files[ geom_indices[i] ].path;
-            uniforms.load(path, verbose, geomPrefix(path));
+            loadGeometryFile(path, geometryName(_files[ geom_indices[i] ]));
             if (vera::getExt(path) == "splat" || vera::getExt(path) == "SPLAT")
                 anySplat = true;
         }
@@ -2118,7 +2135,153 @@ void GlslViewer::loadModel(vera::Model* _model) {
     vera::flagChange();
 }
 
+std::vector<std::string> GlslViewer::loadGeometryFile(const std::string& _path, const std::string& _name) {
+    // Drop exactly the models this name loaded last time
+    std::map<std::string, std::vector<std::string> >::iterator old = m_geom_models.find(_name);
+    if (old != m_geom_models.end()) {
+        for (size_t i = 0; i < old->second.size(); i++) {
+            vera::ModelsMap::iterator it = uniforms.models.find(old->second[i]);
+            if (it != uniforms.models.end()) {
+                delete it->second;
+                uniforms.models.erase(it);
+            }
+        }
+        m_geom_models.erase(old);
+    }
+
+    std::set<std::string> before;
+    for (vera::ModelsMap::iterator it = uniforms.models.begin(); it != uniforms.models.end(); ++it)
+        before.insert(it->first);
+
+    uniforms.load(_path, verbose, _name);
+
+    std::vector<std::string> keys;
+    for (vera::ModelsMap::iterator it = uniforms.models.begin(); it != uniforms.models.end(); ++it) {
+        if (before.count(it->first))
+            continue;
+        keys.push_back(it->first);
+        // Defines set before this model existed (-D, define,...) still apply to it
+        for (vera::DefinesMap_cit d = m_global_defines.begin(); d != m_global_defines.end(); ++d)
+            it->second->addDefine(d->first, d->second);
+    }
+    m_geom_models[_name] = keys;
+    m_sceneRender.setModelGroup(_name, keys);
+    return keys;
+}
+
+// Drain m_geom_reload_queue: reload only the models of each queued file
+// (by its name), then recompute scene bounds and re-apply the current
+// shaders/defines to all models. Render thread only.
+void GlslViewer::processGeometryReloads() {
+    std::vector<GeomReload> geomReloads;
+    {
+        std::lock_guard<std::mutex> lock(m_geom_reload_mutex);
+        geomReloads.swap(m_geom_reload_queue);
+    }
+    if (geomReloads.empty())
+        return;
+
+    for (size_t i = 0; i < geomReloads.size(); i++)
+        loadGeometryFile(geomReloads[i].path, geomReloads[i].name);
+
+    m_sceneRender.loadScene(uniforms);
+    m_sceneRender.setShaders(uniforms, m_frag_source, m_vert_source);
+    addDefine("LIGHT_SHADOWMAP", "u_lightShadowMap");
+    #if defined(PLATFORM_RPI)
+    addDefine("LIGHT_SHADOWMAP_SIZE", "512.0");
+    #else
+    addDefine("LIGHT_SHADOWMAP_SIZE", "2048.0");
+    #endif
+
+    vera::flagChange();
+    uniforms.flagChange();
+    m_geom_pending -= (int)geomReloads.size();
+}
+
+void GlslViewer::waitForGeometry(float _timeoutSec) {
+    if (std::this_thread::get_id() == m_render_thread.load())
+        return;
+    const auto start = std::chrono::steady_clock::now();
+    auto timedOut = [&]() {
+        float elapsed = std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
+        if (elapsed > _timeoutSec) {
+            std::cerr << "Warning: timed out waiting for geometry to load" << std::endl;
+            return true;
+        }
+        return false;
+    };
+    while (m_geom_pending.load() > 0) {
+        vera::flagChange();     // make sure the render loop doesn't idle-skip renderPrep()
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        if (timedOut()) return;
+    }
+    // The frame the load happened in renders before the reloaded shaders draw
+    // anything (it comes out blank), so let two whole frames go by: a command
+    // right after the load (screenshot, record) then sees the new models.
+    const unsigned long target = m_frames_done.load() + 2;
+    while (m_frames_done.load() < target) {
+        vera::flagChange();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        if (timedOut()) return;
+    }
+}
+
+bool GlslViewer::addGeometry(WatchFileList& _files, const std::string& _path, const std::string& _name) {
+    struct stat st;
+    if (stat(_path.c_str(), &st) != 0) {
+        std::cerr << "Error: can't load geometry " << _path << std::endl;
+        return false;
+    }
+
+    const std::string name = vera::toLower( vera::toUnderscore( vera::purifyString(_name) ) );
+    if (name.empty())
+        return false;
+
+    // Re-point an existing entry with this name, or add a new one
+    int index = -1;
+    for (size_t i = 0; i < geom_indices.size(); i++)
+        if (geometryName(_files[ geom_indices[i] ]) == name) {
+            index = geom_indices[i];
+            break;
+        }
+
+    if (index == -1) {
+        WatchFile file;
+        file.type = GEOMETRY;
+        file.path = _path;
+        file.lastChange = st.st_mtime;
+        file.vFlip = false;
+        file.name = name;
+        _files.push_back(file);
+        index = _files.size() - 1;
+        geom_indices.push_back(index);
+        if (geom_index == -1)
+            geom_index = index;
+    }
+    else {
+        _files[index].path = _path;
+        _files[index].name = name;
+        _files[index].lastChange = st.st_mtime;
+    }
+
+    // GL work happens on the render thread (renderPrep). If we already are on
+    // it (WASM: commands run in the main loop) load right away, so the next
+    // command already sees the new models; otherwise the caller can block on
+    // waitForGeometry() for the same guarantee.
+    {
+        std::lock_guard<std::mutex> lock(m_geom_reload_mutex);
+        m_geom_reload_queue.push_back({_path, name});
+        m_geom_pending++;
+    }
+    if (m_initialized && std::this_thread::get_id() == m_render_thread.load())
+        processGeometryReloads();
+    vera::flagChange();
+    return true;
+}
+
 void GlslViewer::addDefine(const std::string &_define, const std::string &_value) {
+    m_global_defines[ vera::toUpper( vera::toUnderscore( vera::purifyString(_define) ) ) ] = _value;
+
     for (int i = 0; i < m_buffers_total; i++)
         if (i < m_buffers_shaders.size())
             m_buffers_shaders[i].addDefine(_define, _value);
@@ -2139,6 +2302,8 @@ void GlslViewer::addDefine(const std::string &_define, const std::string &_value
 }
 
 void GlslViewer::delDefine(const std::string &_define) {
+    m_global_defines.erase( vera::toUpper( vera::toUnderscore( vera::purifyString(_define) ) ) );
+
     for (int i = 0; i < m_buffers_total; i++)
         if (i < m_buffers_shaders.size())
             m_buffers_shaders[i].delDefine(_define);
@@ -2737,34 +2902,10 @@ void GlslViewer::renderPrep() {
             uniforms.loadMutex.unlock();
         }
 
-        // GEOMETRY hot-reload (deferred from the file-watcher thread so the GL
-        // work happens here on the render thread). Reload only the models of
-        // each changed file (namespaced by its prefix), then recompute scene
-        // bounds and re-apply the current shaders/defines to all models.
-        std::vector<std::string> geomReloads;
-        {
-            std::lock_guard<std::mutex> lock(m_geom_reload_mutex);
-            geomReloads.swap(m_geom_reload_queue);
-        }
-        if (!geomReloads.empty()) {
-            for (size_t i = 0; i < geomReloads.size(); i++) {
-                const std::string prefix = geomPrefix(geomReloads[i]);
-                uniforms.removeModelsByPrefix(prefix);
-                uniforms.load(geomReloads[i], verbose, prefix);
-            }
-
-            m_sceneRender.loadScene(uniforms);
-            m_sceneRender.setShaders(uniforms, m_frag_source, m_vert_source);
-            addDefine("LIGHT_SHADOWMAP", "u_lightShadowMap");
-            #if defined(PLATFORM_RPI)
-            addDefine("LIGHT_SHADOWMAP_SIZE", "512.0");
-            #else
-            addDefine("LIGHT_SHADOWMAP_SIZE", "2048.0");
-            #endif
-
-            vera::flagChange();
-            uniforms.flagChange();
-        }
+        // GEOMETRY hot-reload / `model,<name>,load` (deferred so the GL work
+        // happens here on the render thread).
+        m_render_thread = std::this_thread::get_id();
+        processGeometryReloads();
 
         // IMAGE/CUBEMAP hot-reload (deferred from the file-watcher thread for
         // the same reason as GEOMETRY above: reload_uniforms() makes GL calls).
@@ -3003,6 +3144,8 @@ void GlslViewer::renderPost() {
     
     if  (vera::getWindowStyle() != vera::EMBEDDED)
         console_uniforms_refresh();
+
+    m_frames_done++;
 }
 
 
@@ -3513,9 +3656,23 @@ void GlslViewer::onFileChange(WatchFileList &_files, int index) {
         // textures), which are GL calls -- doing them here crashes. So just
         // enqueue the path; renderPrep() performs the reload on the render
         // thread. See m_geom_reload_queue.
+        // The same path may be loaded several times under different names
+        // (`model,<name>,load,<path>`): reload every one of them.
         std::lock_guard<std::mutex> lock(m_geom_reload_mutex);
-        if (std::find(m_geom_reload_queue.begin(), m_geom_reload_queue.end(), filename) == m_geom_reload_queue.end())
-            m_geom_reload_queue.push_back(filename);
+        for (size_t g = 0; g < geom_indices.size(); g++) {
+            const WatchFile& f = _files[ geom_indices[g] ];
+            if (f.path != filename)
+                continue;
+            const std::string name = geometryName(f);
+            bool queued = false;
+            for (size_t q = 0; q < m_geom_reload_queue.size(); q++)
+                if (m_geom_reload_queue[q].path == filename && m_geom_reload_queue[q].name == name)
+                    queued = true;
+            if (!queued) {
+                m_geom_reload_queue.push_back({filename, name});
+                m_geom_pending++;
+            }
+        }
         break;
     }
     case IMAGE:

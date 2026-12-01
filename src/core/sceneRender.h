@@ -1,6 +1,9 @@
 #pragma once
 
+#include <map>
+#include <mutex>
 #include <memory>
+#include <vector>
 #include "uniforms.h"
 #include "tools/command.h"
 
@@ -9,6 +12,36 @@
 #include "vera/gl/shader.h"
 #include "vera/gl/textureCube.h"
 #include "vera/types/model.h"
+#include "vera/gl/defines.h"
+#include "vera/gl/texture.h"
+
+// Per-model state set through the `model,<name>,...` commands. Kept apart from
+// the vera::Model objects (keyed by the command's target name) so it survives
+// every way a model gets recreated: geometry hot-reload, `models,clear` +
+// loadAssets (the WASM loadAsset path), or a model that is only loaded later
+// (`model,<name>,load,<path>`). loadScene() re-applies it to whatever models
+// exist.
+//
+// A key targets a model by exact name OR, as a group, every model a geometry
+// file loaded under that name -- the sub-models one OBJ/GLB/PLY produces
+// (e.g. "skull" -> "skull_bottom", "skull_top"; see setModelGroup()). Groups
+// come from file ownership, not name prefixes, so "skull" never catches an
+// instance called "skull_b". When a group key and an exact key both match a
+// model they compose like a scene graph: group (file) first, then the model.
+struct ModelProps {
+    glm::mat4   base        = glm::mat4(1.0f);   // "matrix": applied first (frame fix / recentre)
+    glm::vec3   position    = glm::vec3(0.0f);   // then scale, rotation, translation
+    glm::quat   rotation    = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    glm::vec3   scale       = glm::vec3(1.0f);
+    vera::DefinesMap defines;
+    std::map<std::string, std::string>          textures;   // sampler uniform -> image path
+    std::map<std::string, std::vector<float> >  uniforms;   // uniform -> 1-4 (float/vecN), 9 (mat3) or 16 (mat4) values
+    int         visible     = -1;   // -1 unset, 0 hidden, 1 shown
+    int         transparent = -1;   // -1 unset, 0 opaque, 1 transparent
+
+    glm::mat4   local() const;
+};
+typedef std::map<std::string, ModelProps> ModelPropsMap;
 
 class SceneRender {
 public:
@@ -32,6 +65,23 @@ public:
 
     void            setCulling(vera::CullingMode _culling) { m_culling = _culling; }
     vera::CullingMode getCulling() { return m_culling; }
+
+    // Per-model props (see ModelProps). applyModelProps() pushes the stored
+    // state onto every loaded model; updateBounds() recomputes the scene
+    // center/area from the *transformed* model bounding boxes.
+    void            applyModelProps(Uniforms& _uniforms);
+    void            updateBounds(Uniforms& _uniforms);
+    bool            isModelVisible(const vera::Model* _model) const;
+    bool            isModelTransparent(const vera::Model* _model) const;
+    void            resetModelProps(Uniforms& _uniforms);   // forget all props, models back to identity
+    void            setModelGroup(const std::string& _name, const std::vector<std::string>& _models);
+    void            clearModelGroups();
+
+    // Bind a model's own textures/uniforms (`model,<name>,texture|uniform,...`)
+    // onto _shader, overriding the scene-wide ones of the same name. Call
+    // after Uniforms::feedTo(), on the render thread (loads textures lazily).
+    void            feedModelProps(vera::Model* _model, vera::Shader* _shader);
+    bool            textureFlip = true;     // same vertical flip as the scene's textures (-vFlip)
 
     glm::vec3       getCenter() const { return m_center; }
     float           getArea() const { return m_area; }
@@ -63,6 +113,19 @@ public:
     bool            dynamicShadows;
 
 protected:
+    std::vector<std::string>    matchingPropKeys(const std::string& _modelName) const;
+    bool                        modelCommand(Uniforms& _uniforms, const std::string& _line);
+
+    bool                        keyMatches(const std::string& _key, const std::string& _modelName) const;
+    void                        collectModelTextures();
+
+    // m_model_props / m_model_groups are written by `model,...` commands, which
+    // natively run on the console thread while the render thread reads them.
+    mutable std::recursive_mutex m_props_mutex;
+    ModelPropsMap               m_model_props;
+    std::map<std::string, vera::Texture*> m_model_textures;  // path -> texture (nullptr = failed to load)
+    bool                        m_model_textures_dirty = false;
+    std::map<std::string, std::vector<std::string> > m_model_groups;   // file name -> model keys it loaded
     vera::Node                  m_origin;
     glm::vec3                   m_center;
     float                       m_area;

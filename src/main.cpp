@@ -724,8 +724,38 @@ int main(int argc, char **argv) {
 
         // Excecute COMMANDS
         else if (   argument == "-e" ) {
-            if (++i < argc)         
-                commandsArgs.push_back(std::string(argv[i]));
+            if (++i < argc) {
+                // `-e model,<name>,load,<path>` on the command line: register it
+                // as a named geometry file so it loads at startup with the
+                // others (loadAssets), instead of as a runtime load. Runtime
+                // geometry loads (this command later on, or a hot-reload) can
+                // intermittently black out the frame on macOS ("texture
+                // unloadable"); the startup path doesn't.
+                std::string cmd = std::string(argv[i]);
+                std::vector<std::string> v = vera::split(cmd, ',');
+                struct stat geom_st;
+                if (v.size() >= 4 && v[0] == "model" && v[2] == "load") {
+                    std::string path = v[3];
+                    for (size_t k = 4; k < v.size(); k++)
+                        path += "," + v[k];
+                    std::string name = vera::toLower( vera::toUnderscore( vera::purifyString(v[1]) ) );
+                    if (!name.empty() && stat(path.c_str(), &geom_st) == 0) {
+                        WatchFile file;
+                        file.type = GEOMETRY;
+                        file.path = path;
+                        file.lastChange = geom_st.st_mtime;
+                        file.vFlip = false;
+                        file.name = name;
+                        files.push_back(file);
+                        int idx = files.size()-1;
+                        sandbox.geom_indices.push_back(idx);
+                        if (sandbox.geom_index == -1)
+                            sandbox.geom_index = idx;
+                        continue;
+                    }
+                }
+                commandsArgs.push_back(cmd);
+            }
             else
                 std::cout << "Argument '" << argument << "' should be followed by a <command>. Skipping argument." << std::endl;
         }
@@ -967,6 +997,9 @@ int main(int argc, char **argv) {
 
     // let sandbox load commands
     sandbox.commandsInit(commands);
+
+    // Per-model textures (`model,<name>,texture,...`) flip like the scene's own
+    sandbox.getSceneRender().textureFlip = vFlip;
 
     // Load files to sandbox
     sandbox.loadAssets(files);
@@ -1858,6 +1891,29 @@ void commandsInit() {
     },
     "vert[,<filename>]", "returns or save the vertex shader source code", false));
 
+    // model,<name>,load,<path>: load a geometry file under its own model name,
+    // so the same file can be placed several times (instances), e.g.
+    //   model,skull_b,load,assets/skull.obj  then  model,skull_b,position,0.3,0,0
+    // The rest of the `model,<name>,...` family (transforms, per-model defines,
+    // visibility...) lives in SceneRender::modelCommand().
+    commands.push_back( Command("model", [&](const std::string& _line){ 
+        std::vector<std::string> values = vera::split(_line,',');
+        if (values.size() < 4 || values[0] != "model" || values[2] != "load")
+            return false;
+        std::string path = values[3];
+        for (size_t i = 4; i < values.size(); i++)
+            path += "," + values[i];    // tolerate commas in the path
+        filesMutex.lock();
+        bool ok = sandbox.addGeometry(files, path, values[1]);
+        filesMutex.unlock();
+        // Natively commands run on the console thread: wait for the render
+        // thread to load it, so following commands (-e ...) can address it.
+        if (ok)
+            sandbox.waitForGeometry();
+        return ok;
+    },
+    "model,<name>,load,<path>", "load a geometry file (again) under its own model name", false));
+
     commands.push_back( Command("define", [&](const std::string& _line){ 
         std::vector<std::string> values = vera::split(_line,',');
         if (values.size() == 2) {
@@ -2249,6 +2305,9 @@ void onExit() {
 void fileWatcherThread() {
     struct stat st;
     while ( bKeepRunnig.load() ) {
+        // Hold the lock for the whole pass: `model,<name>,load,...` can append
+        // to `files` from the console thread, which may reallocate it.
+        filesMutex.lock();
         for (size_t i = 0; i < files.size(); i++) {
             // IMPORTANT: check stat()'s return value. On failure (e.g. a shader
             // #include dependency whose path can't be stat'd) `st` is left
@@ -2262,12 +2321,11 @@ void fileWatcherThread() {
 
             int date = st.st_mtime;
             if ( date != files[i].lastChange ) {
-                filesMutex.lock();
                 files[i].lastChange = date;
                 sandbox.onFileChange( files, i );
-                filesMutex.unlock();
             }
         }
+        filesMutex.unlock();
         std::this_thread::sleep_for(std::chrono::milliseconds( 500 ));
     }
 }

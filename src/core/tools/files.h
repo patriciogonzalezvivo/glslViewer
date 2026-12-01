@@ -18,6 +18,8 @@ struct WatchFile {
     FileType    type;
     int         lastChange;
     bool        vFlip;      // Use for textures to know if they should be flipped or not
+    std::string name;       // GEOMETRY only: model name/prefix to load it under ("" = derived from the filename).
+                            // Lets the same file be loaded several times (`model,<name>,load,<path>`).
 };
 
 typedef std::vector<WatchFile> WatchFileList;

@@ -96,6 +96,10 @@ namespaced by its filename.
 
 - `-e`/`-E` take any command from [COMMANDS.md](COMMANDS.md); commands can also be
   sent at runtime via the console (or OSC when `-p` is set).
+- `-e model,<name>,load,<path>` is special-cased on the command line: the file is registered as a
+  named geometry and loaded at startup together with the other assets (more reliable than a runtime
+  load), so it can be repeated to place the same file several times. Other `-e model,<name>,...`
+  commands (position, rotation, define, …) run afterwards and can address it.
 - Custom-named textures (`-<name>`) become the uniform `u_<name>` plus a
   `u_<name>Resolution` companion; see [UNIFORMS.md](UNIFORMS.md).
 - `-D` defines and the geometry/material of a loaded model drive `#ifdef`

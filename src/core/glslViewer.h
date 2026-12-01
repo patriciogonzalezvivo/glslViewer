@@ -6,6 +6,7 @@
 #endif
 
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include "sceneRender.h"
@@ -36,6 +37,12 @@ public:
     // Main stages
     void                loadAssets(WatchFileList &_files);
     void                loadModel(vera::Model* _model);
+
+    // Add (or re-point) a named geometry file and load it on the render thread.
+    // Backs `model,<name>,load,<path>`; returns false if the file doesn't exist.
+    bool                addGeometry(WatchFileList& _files, const std::string& _path, const std::string& _name);
+    static std::string  geometryName(const WatchFile& _file);
+    void                waitForGeometry(float _timeoutSec = 60.0f);  // block (off the render thread) until queued loads are done
     void                commandsInit(CommandList &_commands);
 
     // Switches to a loaded named camera (e.g. one loaded from a COLMAP
@@ -113,8 +120,25 @@ protected:
     // Geometry files whose reload was requested from the file-watcher thread.
     // GL resources (VBOs, shaders, textures) can only be touched on the render
     // thread, so onFileChange() just enqueues here and renderPrep() drains it.
-    std::vector<std::string> m_geom_reload_queue;
+    // Each entry is {path, model name/prefix}: the same path can be queued
+    // more than once under different names (instances).
+    struct GeomReload { std::string path; std::string name; };
+    std::vector<GeomReload>  m_geom_reload_queue;
     std::mutex               m_geom_reload_mutex;
+
+    // Load one geometry file under _name, first deleting exactly the models
+    // that name produced last time (not a prefix match: reloading "skull" must
+    // not delete an instance called "skull_b"). Returns the new model keys.
+    std::vector<std::string> loadGeometryFile(const std::string& _path, const std::string& _name);
+    std::map<std::string, std::vector<std::string> > m_geom_models;   // name -> model keys it loaded
+    void                     processGeometryReloads();
+    std::atomic<int>         m_geom_pending{0};                 // queued, not yet loaded
+    std::atomic<std::thread::id> m_render_thread{};
+    std::atomic<unsigned long>   m_frames_done{0};              // frames completed (end of renderPost)
+
+    // Every define set through addDefine() (-D, `define,...`, internal ones),
+    // replayed onto models created after it was set (hot-reload, instances).
+    vera::DefinesMap         m_global_defines;
 
     // Same deal for IMAGE/CUBEMAP files: reloading a texture calls Texture::load(),
     // which makes GL calls (glGenTextures/glTexImage2D). The file-watcher thread
