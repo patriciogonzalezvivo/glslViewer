@@ -2507,7 +2507,10 @@ void mcpInit() {
 
             uint64_t before = vera::getShaderCompileCount();
             commandsMutex.lock();
-            sandbox.setSource(stage == "fragment" ? FRAGMENT : VERTEX, _args["source"].get<std::string>());
+            // relative #includes resolve as if the source was the loaded file
+            int index = stage == "fragment" ? sandbox.frag_index : sandbox.vert_index;
+            std::string pwd = (index >= 0 && index < (int)files.size()) ? vera::getBaseDir(files[index].path) : "";
+            sandbox.setSource(stage == "fragment" ? FRAGMENT : VERTEX, _args["source"].get<std::string>(), pwd);
             sandbox.resetShaders(files);
             commandsMutex.unlock();
 

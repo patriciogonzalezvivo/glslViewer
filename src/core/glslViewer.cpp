@@ -2458,14 +2458,14 @@ void GlslViewer::setFrame(size_t _frame) {
 
 // ------------------------------------------------------------------------- RELOAD SHADER
 
-void GlslViewer::setSource(ShaderType _type, const std::string& _source) {
+void GlslViewer::setSource(ShaderType _type, const std::string& _source, const std::string& _pwd) {
     if (_type == FRAGMENT) {
         m_frag_dependencies.clear();
-        m_frag_source = vera::resolveGlsl(_source, include_folders, &m_frag_dependencies, &m_frag_map, "<fragment>");
+        m_frag_source = vera::resolveGlsl(_source, include_folders, &m_frag_dependencies, &m_frag_map, "<fragment>", _pwd);
     }
     else {
         m_vert_dependencies.clear();
-        m_vert_source = vera::resolveGlsl(_source, include_folders, &m_vert_dependencies, &m_vert_map, "<vertex>");
+        m_vert_source = vera::resolveGlsl(_source, include_folders, &m_vert_dependencies, &m_vert_map, "<vertex>", _pwd);
     }
 
     // purge all dependecies that are not present in the file system

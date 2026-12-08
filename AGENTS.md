@@ -10,7 +10,7 @@ There are two kinds of agent work here:
 
 ```bash
 git submodule update --init --recursive
-cmake -B build && cmake --build build -j8          # → build/glslViewer and build/vera-mcp
+cmake -B build && cmake --build build -j8          # → build/glslViewer and build/vera-mcp (`make install` installs both)
 source <emsdk>/emsdk_env.sh && emcmake cmake -B build_wasm && cmake --build build_wasm -j8   # WASM
 ```
 
@@ -89,7 +89,7 @@ Instances are told apart by a unique **instance id** (`glslViewer-4f3a9c`; overr
 | `run_command` | Any [console command](COMMANDS.md), several separated by new lines. It returns what they printed, plus errors. |
 | `list_commands`, `help` | Discover commands and their usage. |
 | `get_shader_errors` | Compilation state of every shader (main, buffers, passes, models…) with errors and warnings **mapped to the original file and line** (through `#include`s). `wait_for_compile: true` waits for the next compilation, for example right after editing a file. |
-| `set_shader` | Replace the fragment or vertex source in memory without touching files. Waits for the compilation and returns its errors. |
+| `set_shader` | Replace the fragment or vertex source in memory without touching files. Relative `#include`s resolve from the loaded file's folder. Waits for the compilation and returns its errors. |
 | `capture_frame` | Renders the next frame and returns it as a PNG image plus its size (`WxH frame`). Optional `path` (a `.png` to keep) and `timeout_ms` (default 10000). |
 
 Resources:

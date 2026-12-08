@@ -58,7 +58,8 @@ public:
     bool                selectCamera(const std::string& _id, bool _animate = true);
 
     void                setFrame(size_t _frame);
-    void                setSource(ShaderType _type, const std::string& _source);
+    // _pwd: folder relative #includes resolve from (the folder of the file the source replaces)
+    void                setSource(ShaderType _type, const std::string& _source, const std::string& _pwd = "");
     void                resetShaders(WatchFileList &_files);
 
     bool                haveChange();
