@@ -51,7 +51,7 @@ Runtime values can be inspected/overridden with the `uniforms`, `time`, `mouse`,
 | `u_cameraDistance` | `float` | Distance from camera to target. |
 | `u_cameraNearClip` | `float` | Near clip plane. |
 | `u_cameraFarClip` | `float` | Far clip plane. |
-| `u_cameraFov` | `float` | Field of view. |
+| `u_cameraFov` | `float` | Vertical field of view in radians (default 40°). For cameras loaded from a cameras CSV it is derived from the intrinsics. |
 | `u_cameraChange` | `bool` | True on frames where the camera moved (user or animation). |
 | `u_cameraDrag` | `bool` | True on frames where the user moved the camera (drag/orbit, pan, zoom, scroll); never true for camera animations. |
 | `u_cameraEv100` | `float` | Exposure value at ISO 100. |

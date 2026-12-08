@@ -105,8 +105,14 @@ public:
     // Uniforms
     Uniforms            uniforms;
 
-    // Screenshot file
+    // Screenshot file for the frame being rendered. Only the render thread may
+    // write it; other threads (console, MCP) call requestScreenshot() instead.
     std::string         screenshotFile;
+    void                requestScreenshot(const std::string& _file);
+
+    // Orbit distance framing the scene like _legacyDist did at the old ~58.31 deg default FOV.
+    float               fitDistance(const vera::Camera* _cam, float _legacyDist) const;
+    bool                screenshotPending();
 
     // Quilt/Lenticular
     std::string         lenticular;
@@ -125,6 +131,11 @@ public:
     bool                fxaa;
 
 protected:
+    // Screenshot asked for by another thread, latched into screenshotFile at the
+    // start of the next frame (see renderPrep()).
+    std::mutex          m_screenshotMutex;
+    std::string         m_screenshotRequest;
+
     void                _updateBuffers();
     void                _renderBuffers();
 

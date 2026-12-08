@@ -178,7 +178,7 @@ glslViewer assets/skull.obj -e model,skull_b,load,assets/skull.obj \
 | `camera[,<name>\|default\|list]` | Select the active camera, or list named cameras. |
 | `camera_distance[,<dist>]` | Get or set the camera distance to the target. |
 | `camera_type[,ortho\|perspective]` | Get or set the projection type. |
-| `camera_fov[,<fov>]` | Get or set the field of view. |
+| `camera_fov[,<fov>]` | Get or set the vertical field of view in degrees (default 40; VERA and `u_cameraFov` use radians internally). Looking through a CSV/COLMAP camera it reports that camera's real FOV, and setting it zooms a copy while keeping the principal point. |
 | `camera_position[,<x>,<y>,<z>]` | Get or set the camera position. |
 | `camera_move,<x>,<y>,<z>` | Move the camera position. |
 | `camera_look_at[,<x>,<y>,<z>]` | Point the camera toward a position. |

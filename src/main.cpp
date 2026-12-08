@@ -420,7 +420,7 @@ void loop() {
     sandbox.renderDone();
 
 #ifndef __EMSCRIPTEN__
-    if ( bTerminate && sandbox.screenshotFile == "" )
+    if ( bTerminate && !sandbox.screenshotPending() )
         bKeepRunnig.store(false);
     else
 #endif
@@ -1524,9 +1524,7 @@ void commandsInit() {
     commands.push_back(Command("screenshot", [&](const std::string& _line){ 
         std::vector<std::string> values = vera::split(_line,',');
         if (values.size() == 2) {
-            commandsMutex.lock();
-            sandbox.screenshotFile = values[1];
-            commandsMutex.unlock();
+            sandbox.requestScreenshot(values[1]);
             return true;
         }
         return false;

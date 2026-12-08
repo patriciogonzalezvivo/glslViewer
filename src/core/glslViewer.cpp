@@ -1430,7 +1430,18 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
 
         std::vector<std::string> values = vera::split(_line,',');
         if (values.size() == 2) {
+            // Never mutate a camera loaded from a cameras CSV: zoom a copy on "default".
+            if (uniforms.activeCamera != uniforms.cameras["default"]) {
+                uniforms.cameras["default"]->setWorldUp(uniforms.activeCamera->getWorldUp());
+                uniforms.cameras["default"]->setTransformMatrix(uniforms.activeCamera->getTransformMatrix());
+                uniforms.cameras["default"]->setProjection(uniforms.activeCamera->getProjectionMatrix());
+                uniforms.cameras["default"]->setLockedAspect(uniforms.activeCamera->getLockedAspect());
+                uniforms.cameras["default"]->bFlipped = uniforms.activeCamera->bFlipped;
+                uniforms.activeCamera = uniforms.cameras["default"];
+            }
             uniforms.activeCamera->setFOV( glm::radians(vera::toFloat(values[1])) );
+            applyCameraMatrixUniforms(uniforms.activeCamera);
+            vera::flagChange();
             return true;
         }
         else {
@@ -2064,7 +2075,7 @@ void GlslViewer::loadAssets(WatchFileList &_files) {
         fitCamera->setTarget(m_sceneRender.getCenter());
 
         // Splats look better a bit closer; if any splat is present bias in.
-        float dist = m_sceneRender.getArea() * (anySplat ? 1.5 : 2.0);
+        float dist = fitDistance(fitCamera, m_sceneRender.getArea() * (anySplat ? 1.5 : 2.0));
         fitCamera->orbit(m_camera_azimuth, m_camera_elevation, dist);
     }
     else {
@@ -2166,7 +2177,7 @@ void GlslViewer::loadModel(vera::Model* _model) {
 
     uniforms.models[_model->getName()] = _model;
     m_sceneRender.loadScene(uniforms);
-    uniforms.activeCamera->orbit(m_camera_azimuth, m_camera_elevation, m_sceneRender.getArea() * 2.0);
+    uniforms.activeCamera->orbit(m_camera_azimuth, m_camera_elevation, fitDistance(uniforms.activeCamera, m_sceneRender.getArea() * 2.0));
     vera::flagChange();
 }
 
@@ -2364,11 +2375,32 @@ bool GlslViewer::isReady() {
     return m_initialized;
 }
 
+// Orbit distance that frames the scene at the same on-screen size whatever the
+// camera's FOV. _legacyDist is calibrated for the ~58.31 deg vertical FOV the
+// camera used to have by default, so framing is unchanged from earlier versions.
+float GlslViewer::fitDistance(const vera::Camera* _cam, float _legacyDist) const {
+    const float legacyTanHalfFov = 0.5577f; // tan(0.5 * 58.31 deg)
+    float fov = _cam ? _cam->getFOV() : 0.0f;
+    if (fov <= 0.0f || fov >= 3.1f)
+        return _legacyDist;
+    return _legacyDist * legacyTanHalfFov / std::tan(fov * 0.5f);
+}
+
 bool GlslViewer::haveChange() { 
     return  vera::haveChanged() ||
             uniforms.haveChange() ||
             isRecording() ||
-            screenshotFile != "";
+            screenshotPending();
+}
+
+void GlslViewer::requestScreenshot(const std::string& _file) {
+    std::lock_guard<std::mutex> lock(m_screenshotMutex);
+    m_screenshotRequest = _file;
+}
+
+bool GlslViewer::screenshotPending() {
+    std::lock_guard<std::mutex> lock(m_screenshotMutex);
+    return screenshotFile != "" || m_screenshotRequest != "";
 }
 
 nlohmann::json GlslViewer::shaderErrors(bool _all) const {
@@ -3006,6 +3038,18 @@ namespace {
 
 void GlslViewer::renderPrep() {
     TRACK_BEGIN("render")
+
+    // Latch a screenshot requested from another thread now, before anything in
+    // this frame reads screenshotFile. Setting it mid-frame made the end of the
+    // frame blit and read back a record FBO that was never allocated or bound
+    // (a black capture, logged by macOS as "texture unloadable").
+    {
+        std::lock_guard<std::mutex> lock(m_screenshotMutex);
+        if (screenshotFile == "" && m_screenshotRequest != "") {
+            screenshotFile = m_screenshotRequest;
+            m_screenshotRequest = "";
+        }
+    }
 
     updateCameraTransition();
     updateCameraAnimation();
@@ -3706,6 +3750,7 @@ void GlslViewer::renderDone() {
     // SCREENSHOT 
     else if (screenshotFile != "") {
         onScreenshot(screenshotFile);
+        std::lock_guard<std::mutex> lock(m_screenshotMutex);
         screenshotFile = "";
     }
 

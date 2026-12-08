@@ -128,8 +128,18 @@ def bl2veraCamera(source: bpy.types.RegionView3D | bpy.types.Object):
             view_matrix[0][3], view_matrix[2][3], view_matrix[1][3], view_matrix[3][3]
         )
         cam.setClipping( source.data.clip_start, source.data.clip_end )
-        fov = math.degrees(2.0 * math.atan(source.data.sensor_width /(2.0 * source.data.lens)) )
-        cam.setFOV(fov * 0.328)
+        # VERA takes the vertical FOV in radians. Blender's sensor size applies
+        # to the axis picked by sensor_fit (AUTO = the larger image dimension).
+        data = source.data
+        fit = data.sensor_fit
+        if fit == 'VERTICAL':
+            fovy = 2.0 * math.atan(data.sensor_height / (2.0 * data.lens))
+        elif fit == 'AUTO' and height > width:
+            fovy = 2.0 * math.atan(data.sensor_width / (2.0 * data.lens))
+        else:
+            fovx = 2.0 * math.atan(data.sensor_width / (2.0 * data.lens))
+            fovy = 2.0 * math.atan(math.tan(fovx * 0.5) * height / width)
+        cam.setFOV(fovy)
         cam.setScale(1.0)
     
     else:
