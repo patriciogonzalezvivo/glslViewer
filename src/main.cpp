@@ -1739,9 +1739,10 @@ void commandsInit() {
         }
         else {
             std::vector<std::string> values = vera::split(_line,',');
-            if (values.size() == 2) {
+            bool on;
+            if (values.size() == 2 && vera::parseBool(values[1], on)) {
                 commandsMutex.lock();
-                bRunAtFullFps = (values[1] == "on");
+                bRunAtFullFps = on;
                 vera::setFps(0);
                 commandsMutex.unlock();
                 return true;
@@ -1770,9 +1771,10 @@ void commandsInit() {
 
     commands.push_back(Command("vsync", [&](const std::string& _line){
         std::vector<std::string> values = vera::split(_line,',');
-        if (values.size() == 2) {
+        bool on;
+        if (values.size() == 2 && vera::parseBool(values[1], on)) {
             commandsMutex.lock();
-            vera::setWindowVSync(values[1] == "on");
+            vera::setWindowVSync(on);
             commandsMutex.unlock();
             return true;
         }
@@ -1788,9 +1790,10 @@ void commandsInit() {
         }
         else {
             std::vector<std::string> values = vera::split(_line,',');
-            if (values.size() == 2) {
+            bool on;
+            if (values.size() == 2 && vera::parseBool(values[1], on)) {
                 commandsMutex.lock();
-                sandbox.cursor = (values[1] == "on");
+                sandbox.cursor = on;
                 commandsMutex.unlock();
                 return true;
             }
@@ -2444,19 +2447,6 @@ static const char* fileTypeName(FileType _type) {
     return "unknown";
 }
 
-static bool pngIsComplete(const std::string& _path) {
-    std::ifstream in(_path, std::ios::binary | std::ios::ate);
-    if (!in.is_open())
-        return false;
-    std::streamoff size = in.tellg();
-    if (size < 12)
-        return false;
-    char tail[8];
-    in.seekg(size - 8);
-    in.read(tail, 8);
-    return std::string(tail, 4) == "IEND";
-}
-
 void mcpInit() {
     typedef vera::McpServer::Json Json;
     static vera::McpServer server("glslViewer", version);
@@ -2531,48 +2521,7 @@ void mcpInit() {
             return rta;
         });
 
-    server.addTool("capture_frame",
-        "Render and return the current frame as a PNG image. Optionally keep it on disk at 'path'.",
-        Json{ {"type", "object"}, {"properties", {
-            {"path", { {"type", "string"}, {"description", "where to save the PNG (default: a temporary file that is removed)"} }},
-            {"timeout_ms", { {"type", "integer"}, {"description", "max time to wait for the frame (default 10000)"} }}
-        }} },
-        [](const Json& _args) {
-            static std::atomic<int> counter(0);
-            std::string path = _args.value("path", "");
-            bool keep = !path.empty();
-            if (!keep) {
-                const char* tmp = getenv("TMPDIR");
-                std::string dir = tmp ? tmp : "/tmp/";
-                if (dir.back() != '/') dir += "/";
-                path = dir + "glslViewer-" + server.getInstanceId() + "-" + vera::toString(counter++) + ".png";
-            }
-            if (!vera::haveExt(path, "png"))
-                return vera::McpServer::ToolResult("path should be a .png file", true);
-            remove(path.c_str());
-
-            vera::CommandResult cmd = commandsExecute("screenshot," + path);
-            if (!cmd.ok())
-                return vera::McpServer::ToolResult(cmd.error, true);
-
-            int timeout = _args.value("timeout_ms", 10000);
-            auto start = std::chrono::steady_clock::now();
-            while (!pngIsComplete(path)) {
-                if (std::chrono::steady_clock::now() - start > std::chrono::milliseconds(timeout))
-                    return vera::McpServer::ToolResult("timeout waiting for the frame to be saved", true);
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            }
-
-            std::ifstream in(path, std::ios::binary);
-            std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            in.close();
-            if (!keep)
-                remove(path.c_str());
-
-            vera::McpServer::ToolResult rta( vera::toString(vera::getWindowWidth()) + "x" + vera::toString(vera::getWindowHeight()) + " frame" + (keep ? " saved to " + path : "") );
-            rta.images.push_back( { vera::encodeBase64((const unsigned char*)data.data(), data.size()), "image/png" } );
-            return rta;
-        }, false);
+    server.addCaptureFrameTool([](const std::string& _path) { return commandsExecute("screenshot," + _path); });
 
     server.addResource("glslviewer://shader/fragment", "fragment shader", "Current fragment shader source with #includes resolved", "text/x-glsl",
         [](){ return sandbox.getSource(FRAGMENT); });
@@ -2583,14 +2532,7 @@ void mcpInit() {
     server.addResource("glslviewer://commands", "commands", "Every console command with its usage", "text/plain",
         [](){ return vera::commandsHelp(commands); });
 
-    if (mcpMode) {
-        server.setOnClose([](){ bTerminate = true; });
-        if (!server.startStdio())
-            std::cerr << "// MCP: couldn't start the stdio server" << std::endl;
-    }
-
-    if (mcpListen && !server.startListening())
-        std::cerr << "// MCP: couldn't listen for brokers" << std::endl;
+    server.start(mcpMode, mcpListen, [](){ bTerminate = true; });
 }
 
 #endif

@@ -90,7 +90,7 @@ Instances are told apart by a unique **instance id** (`glslViewer-4f3a9c`; overr
 | `list_commands`, `help` | Discover commands and their usage. |
 | `get_shader_errors` | Compilation state of every shader (main, buffers, passes, models…) with errors and warnings **mapped to the original file and line** (through `#include`s). `wait_for_compile: true` waits for the next compilation, for example right after editing a file. |
 | `set_shader` | Replace the fragment or vertex source in memory without touching files. Waits for the compilation and returns its errors. |
-| `capture_frame` | Renders the current frame and returns it as a PNG image (optionally saved to `path`). |
+| `capture_frame` | Renders the next frame and returns it as a PNG image plus its size (`WxH frame`). Optional `path` (a `.png` to keep) and `timeout_ms` (default 10000). |
 
 Resources:
 - `glslviewer://shader/fragment` and `glslviewer://shader/vertex` (sources with `#include`s resolved);

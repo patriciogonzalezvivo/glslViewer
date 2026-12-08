@@ -10,6 +10,8 @@ Commands are comma-separated (`command,arg1,arg2`). They can be sent:
 
 Most getters/setters follow the pattern **"no args → print current value, with args → set it."** In the tables, `[ ]` marks optional arguments and `|` marks a choice.
 
+Wherever `on|off` is accepted, `true|false`, `yes|no` and `1|0` work too (case insensitive). Any other value is an error.
+
 ## Info & meta
 
 | Command | Description |

@@ -767,17 +767,17 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
         }
         else {
             std::vector<std::string> values = vera::split(_line,',');
-            if (values.size() == 2) {
-                m_showPasses = (values[1] == "on");
-                m_showTextures = (values[1] == "on");
-                console_uniforms( values[1] == "on" );
-                // m_plot = (values[1] == "on")? 1 : 0;
+            bool on;
+            if (values.size() == 2 && vera::parseBool(values[1], on)) {
+                m_showPasses = on;
+                m_showTextures = on;
+                console_uniforms( on );
                 if (uniforms.models.size() > 0) {
-                    m_sceneRender.showGrid = (values[1] == "on");
-                    m_sceneRender.showAxis = (values[1] == "on");
-                    m_sceneRender.showBBoxes = (values[1] == "on");
-                    if (values[1] == "on")
-                        addDefine("DEBUG", values[1]);
+                    m_sceneRender.showGrid = on;
+                    m_sceneRender.showAxis = on;
+                    m_sceneRender.showBBoxes = on;
+                    if (on)
+                        addDefine("DEBUG", "on");
                     else
                         delDefine("DEBUG");
                 }
@@ -887,8 +887,9 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
         }
         else {
             std::vector<std::string> values = vera::split(_line,',');
-            if (values.size() == 2) {
-                m_error_screen = (values[1] == "on")? vera::SHOW_MAGENTA_SHADER : vera::REVERT_TO_PREVIOUS_SHADER;
+            bool on;
+            if (values.size() == 2 && vera::parseBool(values[1], on)) {
+                m_error_screen = on ? vera::SHOW_MAGENTA_SHADER : vera::REVERT_TO_PREVIOUS_SHADER;
                 return true;
             }
         }
@@ -1044,8 +1045,9 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
             uniforms.printLights();
             return true;
         }
-        else if (values[1] == "on" || values[1] == "off") { 
-            console_uniforms( values[1] == "on" );
+        bool on;
+        if (vera::parseBool(values[1], on)) { 
+            console_uniforms( on );
             return true; 
         }
 
@@ -1066,10 +1068,10 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
         else {
             std::vector<std::string> values = vera::split(_line,',');
             if (values.size() == 2) {
-                if (values[1] == "toggle")
-                    values[1] = m_showTextures ? "off" : "on";
-
-                m_showTextures = (values[1] == "on");
+                bool on = !m_showTextures;
+                if (values[1] != "toggle" && !vera::parseBool(values[1], on))
+                    return false;
+                m_showTextures = on;
                 return true;
             }
         }
@@ -1100,16 +1102,19 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
             std::vector<std::string> values = vera::split(_line,',');
 
             if (values.size() == 2) {
-                if (values[1] == "toggle")
-                    values[1] = m_showPasses ? "off" : "on";
-
-                m_showPasses = (values[1] == "on" || values[1] == "show");
+                bool on = !m_showPasses;
+                if (values[1] == "show" || values[1] == "hide")
+                    on = values[1] == "show";
+                else if (values[1] != "toggle" && !vera::parseBool(values[1], on))
+                    return false;
+                m_showPasses = on;
                 return true;
             }
             else if (values.size() == 3) {
                 size_t i = vera::toInt(values[1]);
-                if (i < uniforms.buffers.size()) {
-                    uniforms.buffers[i]->enabled = (values[2] == "on");
+                bool on;
+                if (i < uniforms.buffers.size() && vera::parseBool(values[2], on)) {
+                    uniforms.buffers[i]->enabled = on;
                     return true;
                 }
             }
@@ -1141,15 +1146,16 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
                     uniforms.printCubemapSH();
                     return true;
                 }
-                if (values[1] == "toggle")
-                    values[1] = m_sceneRender.showCubebox ? "off" : "on";
+                bool on = !m_sceneRender.showCubebox;
+                if (values[1] != "toggle" && !vera::parseBool(values[1], on))
+                    return false;
 
-                m_sceneRender.showCubebox = values[1] == "on";
-                if (values[1] == "on") {
+                m_sceneRender.showCubebox = on;
+                if (on) {
                     addDefine("SCENE_SH_ARRAY", "u_SH");
                     addDefine("SCENE_CUBEMAP", "u_cubeMap");
                 }
-                else if (values[1] == "off") {
+                else {
                     delDefine("SCENE_SH_ARRAY");
                     delDefine("SCENE_CUBEMAP");
                 }
@@ -1169,17 +1175,17 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
         else {
             std::vector<std::string> values = vera::split(_line,',');
             if (values.size() == 2) {
-                if (values[1] == "toggle")
-                    values[1] = m_sceneRender.showCubebox ? "off" : "on";
-                    // values[1] = (m_sceneRender.showCubebox && uniforms.activeCubemap == uniforms.cubemaps["default"]) ? "off" : "on";
+                bool on = !m_sceneRender.showCubebox;
+                if (values[1] != "toggle" && !vera::parseBool(values[1], on))
+                    return false;
 
-                m_sceneRender.showCubebox = values[1] == "on";
-                if (values[1] == "on") {
+                m_sceneRender.showCubebox = on;
+                if (on) {
                     uniforms.activeCubemap = uniforms.cubemaps["default"];
                     addDefine("SCENE_SH_ARRAY", "u_SH");
                     addDefine("SCENE_CUBEMAP", "u_cubeMap");
                 }
-                else if (values[1] == "off") {
+                else {
                     delDefine("SCENE_SH_ARRAY");
                     delDefine("SCENE_CUBEMAP");
                 }
@@ -1637,7 +1643,8 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
             else if (verb == "resume") {
                 if (values.size() >= 3 && values[2] == "animation") {
                     if (values.size() >= 4) {
-                        m_cam_resume_restore = (values[3] == "true" || values[3] == "1" || values[3] == "on");
+                        if (!vera::parseBool(values[3], m_cam_resume_restore))
+                            return false;
                         return true;
                     }
                     std::cout << (m_cam_resume_restore ? "true" : "false") << std::endl;
@@ -4097,19 +4104,17 @@ void GlslViewer::onScreenshot(std::string _file) {
     #endif
         TRACK_BEGIN("screenshot")
 
-        glBindFramebuffer(GL_FRAMEBUFFER, m_record_fbo.getId());
+        GLuint fbo = m_record_fbo.getId();
 
         if (vera::getExt(_file) == "hdr") {
-            float* pixels = new float[vera::getWindowWidth() * vera::getWindowHeight()*4];
-            glReadPixels(0, 0, vera::getWindowWidth(), vera::getWindowHeight(), GL_RGBA, GL_FLOAT, pixels);
-            vera::savePixelsFloat(_file, pixels, vera::getWindowWidth(), vera::getWindowHeight());
+            vera::saveFramebuffer(_file, fbo, vera::getWindowWidth(), vera::getWindowHeight());
         }
         #if defined(SUPPORT_LIBAV) && !defined(PLATFORM_RPI)
         else if (recordingPipe()) {
             int width = vera::getWindowWidth();
             int height = vera::getWindowHeight();
             auto pixels = std::unique_ptr<unsigned char[]>(new unsigned char [width * height * 3]);
-            glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels.get());
+            vera::readPixels(fbo, 0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels.get());
             recordingPipeFrame( std::move(pixels) );
         }
         #endif
@@ -4117,7 +4122,7 @@ void GlslViewer::onScreenshot(std::string _file) {
             int width = vera::getWindowWidth();
             int height = vera::getWindowHeight();
             auto pixels = std::unique_ptr<unsigned char[]>(new unsigned char [width * height * 4]);
-            glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.get());
+            vera::readPixels(fbo, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.get());
 
             #if defined(SUPPORT_MULTITHREAD_RECORDING) && !defined(PYTHON_RENDER)
             std::shared_ptr<Job> saverPtr = std::make_shared<Job>(std::move(_file), width, height, std::move(pixels), m_task_count, m_max_mem_in_queue);
@@ -4151,8 +4156,6 @@ void GlslViewer::onScreenshot(std::string _file) {
         if ( !isRecording() )
             std::cout << "Screenshot saved to " << _file << std::endl;
 
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-
         TRACK_END("screenshot")
 
         glEnable(GL_BLEND);
@@ -4171,14 +4174,12 @@ void GlslViewer::onPlot() {
 
 
         // Extract pixels
-        glBindFramebuffer(GL_FRAMEBUFFER, m_sceneRender.renderFbo.getId());
         int w = vera::getWindowWidth();
         int h = vera::getWindowHeight();
         int c = 4;  // RGBA format (required for WebGL compatibility)
         int total = w * h * c;
         unsigned char* pixels = new unsigned char[total];
-        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        vera::readPixels(m_sceneRender.renderFbo.getId(), 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 
         // Count frequencies of appearances (weighted by alpha, ignoring transparent pixels)
         float max_rgb_freq = 0;

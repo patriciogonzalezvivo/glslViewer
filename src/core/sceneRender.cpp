@@ -145,8 +145,7 @@ void SceneRender::commandsInit(CommandList& _commands, Uniforms& _uniforms) {
             }
             else {
                 std::vector<std::string> values = vera::split(_line,',');
-                if (values.size() == 2) {
-                    m_depth_test = (values[1] == "on");
+                if (values.size() == 2 && vera::parseBool(values[1], m_depth_test)) {
                     return true;
                 }
             }
@@ -185,8 +184,7 @@ void SceneRender::commandsInit(CommandList& _commands, Uniforms& _uniforms) {
             }
             else {
                 std::vector<std::string> values = vera::split(_line,',');
-                if (values.size() == 2) {
-                    dynamicShadows = (values[1] == "on");
+                if (values.size() == 2 && vera::parseBool(values[1], dynamicShadows)) {
                     return true;
                 }
             }
@@ -254,10 +252,10 @@ void SceneRender::commandsInit(CommandList& _commands, Uniforms& _uniforms) {
             else {
                 std::vector<std::string> values = vera::split(_line,',');
                 if (values.size() == 2) {
-                    if (values[1] == "toggle")
-                        values[1] = showGrid ? "off" : "on";
-
-                    showGrid = values[1] == "on";
+                    bool on = !showGrid;
+                    if (values[1] != "toggle" && !vera::parseBool(values[1], on))
+                        return false;
+                    showGrid = on;
                     return true;
                 }
             }
@@ -274,10 +272,10 @@ void SceneRender::commandsInit(CommandList& _commands, Uniforms& _uniforms) {
             else {
                 std::vector<std::string> values = vera::split(_line,',');
                 if (values.size() == 2) {
-                    if (values[1] == "toggle")
-                        values[1] = showAxis ? "off" : "on";
-
-                    showAxis = values[1] == "on";
+                    bool on = !showAxis;
+                    if (values[1] != "toggle" && !vera::parseBool(values[1], on))
+                        return false;
+                    showAxis = on;
                     return true;
                 }
             }
@@ -294,10 +292,10 @@ void SceneRender::commandsInit(CommandList& _commands, Uniforms& _uniforms) {
             else {
                 std::vector<std::string> values = vera::split(_line,',');
                 if (values.size() == 2) {
-                    if (values[1] == "toggle")
-                        values[1] = showBBoxes ? "off" : "on";
-
-                    showBBoxes = values[1] == "on";
+                    bool on = !showBBoxes;
+                    if (values[1] != "toggle" && !vera::parseBool(values[1], on))
+                        return false;
+                    showBBoxes = on;
                     return true;
                 }
             }
@@ -324,14 +322,10 @@ glm::mat4 ModelProps::local() const {
 namespace {
 
 bool parseNumber(const std::string& _str, float& _out) {
-    if (_str.empty())
-        return false;
-    const char* begin = _str.c_str();
-    char* end = nullptr;
-    double v = std::strtod(begin, &end);
-    while (end && (*end == ' ' || *end == '\t'))
-        end++;
-    if (end == begin || (end && *end != '\0'))
+    size_t b = _str.find_first_not_of(" \t");
+    size_t e = _str.find_last_not_of(" \t");
+    double v;
+    if (b == std::string::npos || !vera::parseNumber(_str.substr(b, e - b + 1), v))
         return false;
     _out = (float)v;
     return true;
@@ -359,10 +353,9 @@ void printMat(const glm::mat4& _m) {
 }
 
 int parseToggle(const std::string& _value, int _current) {
-    if (_value == "on" || _value == "true" || _value == "1")
-        return 1;
-    if (_value == "off" || _value == "false" || _value == "0")
-        return 0;
+    bool on;
+    if (vera::parseBool(_value, on))
+        return on ? 1 : 0;
     if (_value == "toggle")
         return _current == 0 ? 1 : 0;
     return -2;
