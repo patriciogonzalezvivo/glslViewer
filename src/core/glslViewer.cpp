@@ -3,6 +3,7 @@
 #include <sys/stat.h>   // stat
 #include <algorithm>    // std::find
 #include <fstream>
+#include <sstream>
 #include <math.h>
 #include <memory>
 #include <set>
@@ -723,6 +724,29 @@ void GlslViewer::updateCameraAnimation() {
 
 void GlslViewer::commandsInit(CommandList &_commands ) {
 
+    _commands.push_back(Command("errors", [&](const std::string& _line){
+        std::vector<std::string> values = vera::split(_line,',');
+        if (values.size() == 1) {
+            std::cout << shaderErrorsToString(shaderErrors(false));
+            return true;
+        }
+        else if (values[1] == "all" && values.size() == 2) {
+            std::cout << shaderErrorsToString(shaderErrors(true));
+            return true;
+        }
+        else if (values[1] == "wait" && values.size() <= 3) {
+            // Wait for the next shader compilation (ex: after editing a file) and report
+            int timeout = values.size() == 3 ? vera::toInt(values[2]) : 5000;
+            uint64_t before = vera::getShaderCompileCount();
+            if (vera::waitForShaderCompile(before, timeout, 250) == before)
+                std::cout << "// no shader was compiled in " << timeout << "ms" << std::endl;
+            std::cout << shaderErrorsToString(shaderErrors(false));
+            return true;
+        }
+        return false;
+    },
+    "errors[,all|wait[,<ms>]]", "print shader compilation errors/warnings mapped to their files. 'all' lists every shader state, 'wait' waits for the next compilation", false, vera::COMMAND_READ_ONLY));
+
     // Add Sandbox Commands
     // ----------------------------------------
     _commands.push_back(Command("debug", [&](const std::string& _line){
@@ -839,7 +863,7 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
                 }
 
             }
-
+            return values.size() >= 2 && values.size() <= 4;
         }
         return false;
     },
@@ -1069,10 +1093,8 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
                 else
                     std::cout << "Custom";
                 std::cout << " postProcessing pass" << std::endl;
-                return true;
             }
-            
-            return false;
+            return true;
         }
         else {
             std::vector<std::string> values = vera::split(_line,',');
@@ -1086,8 +1108,10 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
             }
             else if (values.size() == 3) {
                 size_t i = vera::toInt(values[1]);
-                if (i < uniforms.buffers.size())
-                    uniforms.buffers[i]->enabled = (values[1] == "on");
+                if (i < uniforms.buffers.size()) {
+                    uniforms.buffers[i]->enabled = (values[2] == "on");
+                    return true;
+                }
             }
         }
         return false;
@@ -1509,7 +1533,7 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
     _commands.push_back(Command("camera", [&](const std::string& _line){
         if (_line == "camera") {
             std::cout << m_camera_id << std::endl;
-            return false;
+            return true;
         }
 
         std::vector<std::string> values = vera::split(_line,',');
@@ -1758,8 +1782,10 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
     _commands.push_back(Command("streams", [&](const std::string& _line){ 
         std::vector<std::string> values = vera::split(_line,',');
 
-        if (_line == "streams")
+        if (_line == "streams") {
             uniforms.printStreams();
+            return true;
+        }
 
         else if (values.size() == 2) {
             if ( values[1] == "stop") {
@@ -1928,7 +1954,7 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
         else {
             std::cout << m_max_mem_in_queue.load() << std::endl;
         }
-        return false;
+        return true;
     }, "max_mem_in_queue[,<bytes>]", "set the maximum amount of memory used by a queue to export images to disk"));
     #endif
 
@@ -1946,19 +1972,20 @@ void GlslViewer::loadAssets(WatchFileList &_files) {
         m_frag_source = "";
         m_frag_dependencies.clear();
 
-        if ( !vera::loadGlslFrom(_files[frag_index].path, &m_frag_source, include_folders, &m_frag_dependencies) )
+        if ( !vera::loadGlslFrom(_files[frag_index].path, &m_frag_source, include_folders, &m_frag_dependencies, &m_frag_map) )
             return;
-        vera::addLygiaNotice(m_frag_source, m_frag_dependencies);
+        vera::addLygiaNotice(m_frag_source, m_frag_dependencies, &m_frag_map);
 
         vera::setVersionFromCode(m_frag_source);
     }
     else {
         // If there is no use the default one
+        m_frag_map.clear();
         if (!hasGeometry())
             m_frag_source = vera::getDefaultSrc(vera::FRAG_DEFAULT);
         else {
             std::string defaultFrag = vera::getDefaultSrc(vera::FRAG_DEFAULT_SCENE);
-            m_frag_source = vera::resolveGlsl(defaultFrag, include_folders, &m_frag_dependencies);
+            m_frag_source = vera::resolveGlsl(defaultFrag, include_folders, &m_frag_dependencies, &m_frag_map, "<default.frag>");
             // there is no need to track default dependencies because they won't change, also may come from memory and not from file
             m_frag_dependencies.clear();
         }
@@ -1968,17 +1995,18 @@ void GlslViewer::loadAssets(WatchFileList &_files) {
         // If there is a Vertex shader load it
         m_vert_source = "";
         m_vert_dependencies.clear();
-        vera::loadGlslFrom(_files[vert_index].path, &m_vert_source, include_folders, &m_vert_dependencies);
-        vera::addLygiaNotice(m_vert_source, m_vert_dependencies);
+        vera::loadGlslFrom(_files[vert_index].path, &m_vert_source, include_folders, &m_vert_dependencies, &m_vert_map);
+        vera::addLygiaNotice(m_vert_source, m_vert_dependencies, &m_vert_map);
     }
     else {
         // If there is no use the default one
+        m_vert_map.clear();
         if (!hasGeometry()) {
             m_vert_source = vera::getDefaultSrc(vera::VERT_DEFAULT);
         }
         else {
             std::string defaultVert = vera::getDefaultSrc(vera::VERT_DEFAULT_SCENE);
-            m_vert_source = vera::resolveGlsl(defaultVert, include_folders, &m_vert_dependencies);
+            m_vert_source = vera::resolveGlsl(defaultVert, include_folders, &m_vert_dependencies, &m_vert_map, "<default.vert>");
             // there is no need to track default dependencies because they won't change, also may come from memory and not from file
             m_vert_dependencies.clear();
         }
@@ -2336,6 +2364,83 @@ bool GlslViewer::haveChange() {
             screenshotFile != "";
 }
 
+nlohmann::json GlslViewer::shaderErrors(bool _all) const {
+    std::hash<std::string> hasher;
+    size_t fragHash = hasher(m_frag_source);
+    size_t vertHash = hasher(m_vert_source);
+
+    nlohmann::json shaders = nlohmann::json::array();
+    size_t errors = 0, warnings = 0;
+    for (const vera::ShaderReport& r : vera::getShaderReports(!_all)) {
+        nlohmann::json diags = nlohmann::json::array();
+        for (const vera::ShaderDiagnostic& d : r.diagnostics) {
+            nlohmann::json j;
+            j["severity"] = d.error ? "error" : "warning";
+            j["stage"] = vera::toString(d.stage);
+            j["message"] = d.message;
+            if (d.line > 0) j["line"] = d.line;
+            if (d.column > 0) j["column"] = d.column;
+            if (!d.sourceLine.empty()) j["source"] = d.sourceLine;
+
+            // Map the line of the resolved source back to the original file
+            const vera::GlslSourceMap* map = nullptr;
+            if (d.stage == vera::SHADER_STAGE_FRAGMENT && r.fragmentHash == fragHash)
+                map = &m_frag_map;
+            else if (d.stage == vera::SHADER_STAGE_VERTEX && r.vertexHash == vertHash)
+                map = &m_vert_map;
+            if (map && d.line > 0) {
+                vera::GlslSourceLine origin = vera::lookupGlslSourceMap(*map, d.line);
+                if (!origin.file.empty()) {
+                    j["file"] = origin.file;
+                    j["file_line"] = origin.line;
+                }
+            }
+            if (!d.raw.empty()) j["raw"] = d.raw;
+            diags.push_back(j);
+
+            if (d.error) errors++;
+            else warnings++;
+        }
+
+        nlohmann::json sh;
+        sh["label"] = r.label.empty() ? "unnamed" : r.label;
+        sh["state"] = vera::toString(r.state);
+        sh["serial"] = r.serial;
+        sh["diagnostics"] = diags;
+        shaders.push_back(sh);
+    }
+
+    nlohmann::json rta;
+    rta["compile_count"] = vera::getShaderCompileCount();
+    rta["errors"] = errors;
+    rta["warnings"] = warnings;
+    rta["shaders"] = shaders;
+    return rta;
+}
+
+std::string GlslViewer::shaderErrorsToString(const nlohmann::json& _errors) {
+    std::stringstream ss;
+    for (const nlohmann::json& sh : _errors["shaders"]) {
+        ss << "// " << sh["label"].get<std::string>() << ": " << sh["state"].get<std::string>() << std::endl;
+        for (const nlohmann::json& d : sh["diagnostics"]) {
+            std::string where;
+            if (d.contains("file"))
+                where = d["file"].get<std::string>() + ":" + vera::toString(d["file_line"].get<int>()) + ": ";
+            else if (d.contains("line"))
+                where = d["stage"].get<std::string>() + ":" + vera::toString(d["line"].get<int>()) + ": ";
+            ss << where << d["severity"].get<std::string>() << ": " << d["message"].get<std::string>() << std::endl;
+            if (d.contains("source"))
+                ss << "    " << d["source"].get<std::string>() << std::endl;
+        }
+    }
+    ss << "// " << _errors["errors"].get<size_t>() << " error(s), " << _errors["warnings"].get<size_t>() << " warning(s)" << std::endl;
+    return ss.str();
+}
+
+const vera::GlslSourceMap& GlslViewer::getSourceMap(ShaderType _type) const {
+    return (_type == FRAGMENT)? m_frag_map : m_vert_map;
+}
+
 const std::string& GlslViewer::getSource(ShaderType _type) const {
     return (_type == FRAGMENT)? m_frag_source : m_vert_source;
 }
@@ -2349,11 +2454,11 @@ void GlslViewer::setFrame(size_t _frame) {
 void GlslViewer::setSource(ShaderType _type, const std::string& _source) {
     if (_type == FRAGMENT) {
         m_frag_dependencies.clear();
-        m_frag_source = vera::resolveGlsl(_source, include_folders, &m_frag_dependencies);
+        m_frag_source = vera::resolveGlsl(_source, include_folders, &m_frag_dependencies, &m_frag_map, "<fragment>");
     }
     else {
         m_vert_dependencies.clear();
-        m_vert_source = vera::resolveGlsl(_source, include_folders, &m_vert_dependencies);;
+        m_vert_source = vera::resolveGlsl(_source, include_folders, &m_vert_dependencies, &m_vert_map, "<vertex>");
     }
 
     // purge all dependecies that are not present in the file system
@@ -2396,6 +2501,7 @@ void GlslViewer::resetShaders( WatchFileList &_files ) {
 
         // Reload the shader
         m_canvas_shader.setDefaultErrorBehaviour(m_error_screen);
+        m_canvas_shader.setLabel("main");
         m_canvas_shader.setSource(m_frag_source, m_vert_source);
     }
 
@@ -2450,6 +2556,7 @@ void GlslViewer::resetShaders( WatchFileList &_files ) {
     if (checkPostprocessing( getSource(FRAGMENT) )) {
         // Specific defines for this buffer
         m_postprocessing_shader.addDefine("POSTPROCESSING");
+        m_postprocessing_shader.setLabel("postprocessing");
         m_postprocessing_shader.setSource(m_frag_source, vera::getDefaultSrc(vera::VERT_BILLBOARD));
         uniforms.functions["u_scene"].present = true;
         m_postprocessing = true;
@@ -2503,6 +2610,7 @@ void GlslViewer::_updateBuffers() {
             // New Shader
             m_buffers_shaders.push_back( vera::Shader() );
             m_buffers_shaders[i].addDefine("BUFFER_" + vera::toString(i));
+            m_buffers_shaders[i].setLabel("buffer" + vera::toString(i));
             m_buffers_shaders[i].setSource(m_frag_source, vera::getDefaultSrc(vera::VERT_BILLBOARD));
         }
     }
@@ -2540,6 +2648,7 @@ void GlslViewer::_updateBuffers() {
             // New Shader
             m_doubleBuffers_shaders.push_back( vera::Shader() );
             m_doubleBuffers_shaders[i].addDefine("DOUBLE_BUFFER_" + vera::toString(i));
+            m_doubleBuffers_shaders[i].setLabel("doubleBuffer" + vera::toString(i));
             m_doubleBuffers_shaders[i].setSource(m_frag_source, vera::getDefaultSrc(vera::VERT_BILLBOARD));
         }
     }
@@ -2609,6 +2718,7 @@ void GlslViewer::_updateBuffers() {
     if (m_pyramid_total > 0 ) {
         if ( checkPyramidAlgorithm( getSource(FRAGMENT) ) ) {
             m_pyramid_shader.addDefine("PYRAMID_ALGORITHM");
+            m_pyramid_shader.setLabel("pyramid");
             m_pyramid_shader.setSource(m_frag_source, vera::getDefaultSrc(vera::VERT_BILLBOARD));
         }
         else
@@ -2618,6 +2728,7 @@ void GlslViewer::_updateBuffers() {
     // Update PYRAMID subshaders
     for (size_t i = 0; i < m_pyramid_subshaders.size(); i++) {
         m_pyramid_subshaders[i].addDefine("PYRAMID_" + vera::toString(i));
+        m_pyramid_subshaders[i].setLabel("pyramid" + vera::toString(i));
         m_pyramid_subshaders[i].setSource(m_frag_source, vera::getDefaultSrc(vera::VERT_BILLBOARD));
     }
 
@@ -2672,6 +2783,7 @@ void GlslViewer::_updateBuffers() {
     if (m_flood_total > 0 ) {
         if ( checkFloodAlgorithm( getSource(FRAGMENT) ) ) {
             m_flood_shader.addDefine("FLOOD_ALGORITHM");
+            m_flood_shader.setLabel("flood");
             m_flood_shader.setSource(m_frag_source, vera::getDefaultSrc(vera::VERT_BILLBOARD));
         }
         else
@@ -2680,6 +2792,7 @@ void GlslViewer::_updateBuffers() {
     
     for (size_t i = 0; i < m_flood_subshaders.size(); i++) {
         m_flood_subshaders[i].addDefine("FLOOD_" + vera::toString(i));
+        m_flood_subshaders[i].setLabel("flood" + vera::toString(i));
         m_flood_subshaders[i].setSource(m_frag_source, vera::getDefaultSrc(vera::VERT_BILLBOARD));
     }
 
@@ -3623,10 +3736,10 @@ void GlslViewer::onFileChange(WatchFileList &_files, int index) {
     FileType type = _files[index].type;
     std::string filename = _files[index].path;
 
-    const auto reset_shaders = [&](std::string& source, vera::StringList& dependencies){
+    const auto reset_shaders = [&](std::string& source, vera::StringList& dependencies, vera::GlslSourceMap& map){
         source = "";
         dependencies.clear();
-        if ( vera::loadGlslFrom(filename, &source, include_folders, &dependencies) )
+        if ( vera::loadGlslFrom(filename, &source, include_folders, &dependencies, &map) )
             resetShaders(_files);
     };
 
@@ -3645,10 +3758,10 @@ void GlslViewer::onFileChange(WatchFileList &_files, int index) {
     }
     switch(type) {
     case FRAG_SHADER:
-        reset_shaders(m_frag_source, m_frag_dependencies);
+        reset_shaders(m_frag_source, m_frag_dependencies, m_frag_map);
         break;
     case VERT_SHADER:
-        reset_shaders(m_vert_source, m_vert_dependencies);
+        reset_shaders(m_vert_source, m_vert_dependencies, m_vert_map);
         break;
     case GEOMETRY: {
         // onFileChange runs on the file-watcher thread, which has NO GL context.

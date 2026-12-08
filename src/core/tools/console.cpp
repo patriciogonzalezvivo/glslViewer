@@ -337,6 +337,9 @@ void console_init(int _osc_port) {
     std::streambuf * old_cout = std::cout.rdbuf(buffer_cout.rdbuf());
     std::streambuf * old_cerr = std::cerr.rdbuf(buffer_cerr.rdbuf());
 
+    // Keep per command output capture (MCP, OSC, ...) working on top of the console buffers
+    vera::installCommandOutputRouter();
+
     console_refresh();
     #endif
 }

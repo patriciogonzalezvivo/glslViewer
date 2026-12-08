@@ -1,5 +1,8 @@
 #pragma once
 
+#include "json.hpp"
+#include "vera/ops/fs.h"
+
 #if defined(SUPPORT_MULTITHREAD_RECORDING)
 #include <atomic>
 #include "thread_pool/thread_pool.hpp"
@@ -73,6 +76,13 @@ public:
 
     // Getting some data out of Sandbox
     const std::string&  getSource( ShaderType _type ) const;
+    // Origin (file, line) of every line of getSource(), to map shader errors back to files
+    const vera::GlslSourceMap& getSourceMap( ShaderType _type ) const;
+
+    // Shader compilation state/diagnostics as JSON (errors mapped back to file:line).
+    // _all = false only lists shaders with errors or warnings.
+    nlohmann::json      shaderErrors(bool _all = false) const;
+    static std::string  shaderErrorsToString(const nlohmann::json& _errors);
     SceneRender&        getSceneRender() { return m_sceneRender; }
 
     void                printDependencies( ShaderType _type ) const;
@@ -151,6 +161,9 @@ protected:
     // Main Shader
     std::string         m_frag_source;
     std::string         m_vert_source;
+
+    vera::GlslSourceMap m_frag_map;
+    vera::GlslSourceMap m_vert_map;
 
     // Dependencies
     vera::StringList    m_vert_dependencies;

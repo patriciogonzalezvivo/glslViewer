@@ -33,6 +33,7 @@ GlslViewer gives support to:
 * image export
 * PNG sequence export
 * WASM crosscompiling
+* AI agent introspection and control through MCP (see [AGENTS.md](AGENTS.md))
 
 ![](.github/images/06.gif)
 

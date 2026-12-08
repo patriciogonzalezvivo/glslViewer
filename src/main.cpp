@@ -37,6 +37,10 @@
 #include "core/tools/text.h"
 #include "core/tools/record.h"
 #include "core/tools/console.h"
+#if !defined(__EMSCRIPTEN__)
+#include "vera/ui/mcpServer.h"
+#include "vera/ui/mcpBroker.h"
+#endif
 
 #if defined(SUPPORT_NCURSES)
 #include <ncurses.h>
@@ -66,6 +70,12 @@ bool                        bStreamsPlaying = true;
 #if !defined(__EMSCRIPTEN__)
 void                        printUsage(char * executableName);
 void                        onExit();
+
+// MCP (Model Context Protocol) server over stdin/stdout, enabled with --mcp
+bool                        mcpMode = false;
+bool                        mcpListen = false;
+std::string                 mcpId = "";
+void                        mcpInit();
 #endif
 
 // The sandbox holds:
@@ -96,6 +106,8 @@ bool                        commands_ncurses = false;
 #endif
 void                        commandsRun(const std::string &_cmd);
 void                        commandsRun(const std::string &_cmd, std::mutex &_mutex);
+vera::CommandResult         commandsExecute(const std::string &_cmd);
+bool                        commandsFallback(const std::string &_cmd);
 void                        commandsInit();
 
 void loadFile(std::string path) {
@@ -245,16 +257,12 @@ void command(char* c) {
 EMSCRIPTEN_KEEPALIVE
 #endif
 char* query(char* c) {
-    std::string cmd(c);
-    std::stringstream buffer;
-    std::streambuf* old = std::cout.rdbuf(buffer.rdbuf());
-    
-    commandsRun(cmd);
-    
-    std::cout.rdbuf(old);
-    
+    vera::CommandResult result = commandsExecute(std::string(c));
+
     static std::string lastResult;
-    lastResult = buffer.str();
+    lastResult = result.output;
+    if (!result.ok())
+        lastResult += result.error;
     
     if (!lastResult.empty() && lastResult.back() == '\n') {
         lastResult.pop_back();
@@ -431,6 +439,14 @@ void loop() {
 //============================================================================
 int main(int argc, char **argv) {
 
+    #if !defined(__EMSCRIPTEN__)
+    // Broker mode: no window, just an MCP server (stdin/stdout) that launches and drives
+    // glslViewer instances started with --mcp-listen
+    for (int i = 1; i < argc; i++)
+        if (std::string(argv[i]) == "--mcp-broker")
+            return vera::runMcpBroker("glslViewer", version);
+    #endif
+
     // FIRST parsing pass through arguments to understand what kind of 
     // WINDOW PROPERTIES and general enviroment set up needs to be created.
     vera::WindowProperties window_properties;
@@ -549,6 +565,22 @@ int main(int argc, char **argv) {
             haveGeometry = true;
         }
         else if (   argument == "-noncurses"|| argument == "--noncurses"    )   commands_ncurses = false;
+        #if !defined(__EMSCRIPTEN__)
+        else if (   argument == "--mcp" ) {
+            // stdin/stdout are used by the MCP protocol
+            mcpMode = true;
+            commands_ncurses = false;
+        }
+        else if (   argument == "--mcp-listen" ) {
+            mcpListen = true;
+        }
+        else if (   argument == "--mcp-id" ) {
+            if (++i < argc)
+                mcpId = std::string(argv[i]);
+            else
+                std::cerr << "Argument '" << argument << "' should be followed by an <id>. Skipping argument." << std::endl;
+        }
+        #endif
         else if (   vera::haveExt(argument,"csv") || vera::haveExt(argument,"csv") ) {
 
         }
@@ -582,6 +614,7 @@ int main(int argc, char **argv) {
 
     // Declare global level commands
     commandsInit();
+    vera::installCommandOutputRouter();
 
     // Initialize openGL context
     vera::initGL(window_properties);
@@ -620,7 +653,8 @@ int main(int argc, char **argv) {
                     argument == "-mouse"    || argument == "--mouse"        ||
                 #endif
                     argument == "--major"   || argument == "--major"        || 
-                    argument == "--minor"   || argument == "--minor"    ) {
+                    argument == "--minor"   || argument == "--minor"        ||
+                    argument == "--mcp-id" ) {
             i++;
         }
         
@@ -632,7 +666,8 @@ int main(int argc, char **argv) {
                     argument == "-headless" || argument == "--headless"     || 
                     argument == "-help"     || argument == "--help"         ||
                     argument == "-msaa"     || argument == "--msaa"         || 
-                    argument == "-undecorated"  || argument == "--undecorated") {
+                    argument == "-undecorated"  || argument == "--undecorated" ||
+                    argument == "--mcp"     || argument == "--mcp-listen" ) {
         }
 
         // Change internal states with no second parameter
@@ -1303,6 +1338,9 @@ int main(int argc, char **argv) {
         std::cout << "  - GL_MAX_TEXTURE_SIZE = " << param << std::endl;
     }
 
+    if (mcpMode || mcpListen)
+        mcpInit();
+
     // Render Loop
     while (vera::isGL() && bKeepRunnig.load())
         loop();
@@ -1337,30 +1375,18 @@ int main(int argc, char **argv) {
 //============================================================================
 void commandsRun(const std::string &_cmd) { commandsRun(_cmd, commandsMutex); }
 void commandsRun(const std::string &_cmd, std::mutex &_mutex) {
-    bool resolve = false;
+    vera::CommandResult result = vera::runCommand(commands, _cmd, &_mutex, commandsFallback);
+    if (!result.ok() && !result.error.empty())
+        std::cerr << result.error << std::endl;
+}
 
-    // Check if _cmd is present in the list of commands
-    for (size_t i = 0; i < commands.size(); i++) {
-        if (vera::beginsWith(_cmd, commands[i].trigger)) {
-            // Do require mutex the thread?
-            if (commands[i].mutex) _mutex.lock();
+vera::CommandResult commandsExecute(const std::string &_cmd) {
+    return vera::executeCommand(commands, _cmd, &commandsMutex, commandsFallback);
+}
 
-            // Execute de command
-            resolve = commands[i].exec(_cmd);
-
-            if (commands[i].mutex) _mutex.unlock();
-
-            // If got resolved stop searching
-            if (resolve) break;
-        }
-    }
-
-    // If nothing match maybe the user is trying to define the content of a uniform
-    if (!resolve) {
-        _mutex.lock();
-        sandbox.uniforms.parseLine(_cmd);
-        _mutex.unlock();
-    }
+// If no command match the line, maybe the user is trying to define the content of a uniform (ex: u_value,1.0,0.5)
+bool commandsFallback(const std::string &_cmd) {
+    return sandbox.uniforms.parseLine(_cmd);
 }
 
 void commandsInit() {
@@ -1505,7 +1531,7 @@ void commandsInit() {
         }
         return false;
     },
-    "screenshot[,<filename>]", "saves a screenshot to a filename", false));
+    "screenshot[,<filename>]", "saves a screenshot to a filename", false, vera::COMMAND_WRITES_FILES));
 
     commands.push_back(Command("sequence", [&](const std::string& _line){ 
         std::vector<std::string> values = vera::split(_line,',');
@@ -1541,7 +1567,7 @@ void commandsInit() {
         }
         return false;
     },
-    "sequence,<from_sec>,<to_sec>[,<fps>]","save a PNG sequence <from_sec> <to_sec> at <fps> (default: 24)",false));
+    "sequence,<from_sec>,<to_sec>[,<fps>]","save a PNG sequence <from_sec> <to_sec> at <fps> (default: 24)", false, vera::COMMAND_WRITES_FILES | vera::COMMAND_BLOCKING));
 
     commands.push_back(Command("secs", [&](const std::string& _line){ 
         std::vector<std::string> values = vera::split(_line,',');
@@ -1700,7 +1726,7 @@ void commandsInit() {
         }
         return false;
     },
-    "record,<file>,<A>,<B>[,<fps>]","record a video from second <A> to second <B> at <fps> (default: 24.0f)", false));
+    "record,<file>,<A>,<B>[,<fps>]","record a video from second <A> to second <B> at <fps> (default: 24.0f)", false, vera::COMMAND_WRITES_FILES | vera::COMMAND_BLOCKING));
     #endif
 
     // General environment commands
@@ -1718,6 +1744,7 @@ void commandsInit() {
                 bRunAtFullFps = (values[1] == "on");
                 vera::setFps(0);
                 commandsMutex.unlock();
+                return true;
             }
         }
         return false;
@@ -1747,6 +1774,7 @@ void commandsInit() {
             commandsMutex.lock();
             vera::setWindowVSync(values[1] == "on");
             commandsMutex.unlock();
+            return true;
         }
         return false;
     },
@@ -1764,6 +1792,7 @@ void commandsInit() {
                 commandsMutex.lock();
                 sandbox.cursor = (values[1] == "on");
                 commandsMutex.unlock();
+                return true;
             }
         }
         return false;
@@ -1846,11 +1875,12 @@ void commandsInit() {
                         std::cout << lineNumber + 1 << " " << lines[lineNumber] << std::endl; 
                     }
                 }
+                return true;
             }
         }
         return false;
     },
-    "frag[,<filename>]", "returns or save the fragment shader source code", false));
+    "frag[,<filename>]", "returns or save the fragment shader source code", false, vera::COMMAND_WRITES_FILES));
 
     commands.push_back(Command("vert", [&](const std::string& _line){ 
         if (_line == "vert") {
@@ -1885,11 +1915,12 @@ void commandsInit() {
                         std::cout << lineNumber + 1 << " " << lines[lineNumber] << std::endl; 
                     }
                 }
+                return true;
             }
         }
         return false;
     },
-    "vert[,<filename>]", "returns or save the vertex shader source code", false));
+    "vert[,<filename>]", "returns or save the vertex shader source code", false, vera::COMMAND_WRITES_FILES));
 
     // model,<name>,load,<path>: load a geometry file under its own model name,
     // so the same file can be placed several times (instances), e.g.
@@ -1912,7 +1943,7 @@ void commandsInit() {
             sandbox.waitForGeometry();
         return ok;
     },
-    "model,<name>,load,<path>", "load a geometry file (again) under its own model name", false));
+    "model,<name>,load,<path>", "load a geometry file (again) under its own model name", false, vera::COMMAND_BLOCKING));
 
     commands.push_back( Command("define", [&](const std::string& _line){ 
         std::vector<std::string> values = vera::split(_line,',');
@@ -2164,7 +2195,7 @@ void commandsInit() {
         }
         return false;
     },
-    "wait,<seconds>", "wait for X <seconds> before excecuting another command", false));
+    "wait,<seconds>", "wait for X <seconds> before excecuting another command", false, vera::COMMAND_BLOCKING));
 
     // ACTIONS commands
     //
@@ -2206,7 +2237,7 @@ void commandsInit() {
         }
         return false;
     },
-    "exit", "close glslViewer", false));
+    "exit", "close glslViewer", false, vera::COMMAND_EXIT));
 
     commands.push_back(Command("quit", [&](const std::string& _line){ 
         if (_line == "quit") {
@@ -2216,7 +2247,7 @@ void commandsInit() {
         }
         return false;
     },
-    "quit", "close glslViewer", false));
+    "quit", "close glslViewer", false, vera::COMMAND_EXIT));
 
     commands.push_back(Command("q", [&](const std::string& _line){ 
         if (_line == "q") {
@@ -2226,7 +2257,7 @@ void commandsInit() {
         }
         return false;
     },
-    "q", "close glslViewer", false));
+    "q", "close glslViewer", false, vera::COMMAND_EXIT));
 }
 
 #ifndef __EMSCRIPTEN__
@@ -2266,6 +2297,10 @@ void printUsage(char * executableName) {
     std::cerr << "      --nocursor                  # hide cursor" << std::endl;
     std::cerr << "      --nofloor                   # hide cursor" << std::endl;
     std::cerr << "      --noncurses                 # disable ncurses command interface" << std::endl;
+    std::cerr << "      --mcp                       # serve the commands as an MCP (Model Context Protocol) server over stdin/stdout" << std::endl;
+    std::cerr << "      --mcp-listen                # let agents reach this window through an MCP broker (vera-mcp or glslViewer --mcp-broker)" << std::endl;
+    std::cerr << "      --mcp-broker                # no window: MCP server (stdin/stdout) to launch and drive glslViewer instances started with --mcp-listen" << std::endl;
+    std::cerr << "      --mcp-id <id>               # unique id of this MCP session (default: $VERA_MCP_ID or a random one)" << std::endl;
     std::cerr << "      --fps <fps>                 # fix the max FPS" << std::endl;
     std::cerr << "      --fxaa                      # set FXAA as postprocess filter" << std::endl;
     std::cerr << "      --quilt <0-15>              # quilt render (HoloPlay)" << std::endl;
@@ -2364,6 +2399,10 @@ void cinWatcherThread() {
         }
     }
 
+    // In MCP mode stdin belongs to the MCP server
+    if (mcpMode)
+        return;
+
     #if defined(SUPPORT_NCURSES)
     if (commands_ncurses) {
         while ( bKeepRunnig.load() ) {
@@ -2384,6 +2423,174 @@ void cinWatcherThread() {
             std::cout << "// > ";
         }
     }
+}
+
+#endif
+
+#if !defined(__EMSCRIPTEN__)
+
+//  MCP server
+//============================================================================
+static const char* fileTypeName(FileType _type) {
+    switch (_type) {
+        case FRAG_SHADER:       return "fragment";
+        case VERT_SHADER:       return "vertex";
+        case IMAGE:             return "image";
+        case GEOMETRY:          return "geometry";
+        case CUBEMAP:           return "cubemap";
+        case GLSL_DEPENDENCY:   return "dependency";
+        case IMAGE_BUMPMAP:     return "bumpmap";
+    }
+    return "unknown";
+}
+
+static bool pngIsComplete(const std::string& _path) {
+    std::ifstream in(_path, std::ios::binary | std::ios::ate);
+    if (!in.is_open())
+        return false;
+    std::streamoff size = in.tellg();
+    if (size < 12)
+        return false;
+    char tail[8];
+    in.seekg(size - 8);
+    in.read(tail, 8);
+    return std::string(tail, 4) == "IEND";
+}
+
+void mcpInit() {
+    typedef vera::McpServer::Json Json;
+    static vera::McpServer server("glslViewer", version);
+    server.setInstanceId(mcpId);
+    server.setInstructions(
+        "glslViewer is a live GLSL shader sandbox. Every console command is available through "
+        "run_command (one per line, comma separated arguments, ex: 'camera_position,0,0,5'); use "
+        "list_commands and help to discover them. Running a command without arguments usually prints "
+        "its current value. Use get_shader_errors after editing shader files (they hot reload), "
+        "set_shader to try new code without touching files and capture_frame to see the result.");
+
+    server.addCommandTools(commands, commandsExecute);
+
+    server.setInstanceInfo([](){
+        Json info;
+        Json list = Json::array();
+        filesMutex.lock();
+        for (size_t i = 0; i < files.size(); i++)
+            list.push_back( Json{ {"path", files[i].path}, {"type", fileTypeName(files[i].type)} } );
+        filesMutex.unlock();
+        info["files"] = list;
+        info["window"] = Json{ {"width", vera::getWindowWidth()}, {"height", vera::getWindowHeight()}, {"headless", vera::getWindowStyle() == vera::HEADLESS} };
+        info["osc_port"] = oscPort;
+        return info;
+    });
+
+    server.addTool("get_shader_errors",
+        "Compilation state of every shader (main, buffers, passes, models, ...) with errors and warnings mapped to the original file and line. "
+        "Set wait_for_compile to block until the next compilation (ex: right after editing a shader file).",
+        Json{ {"type", "object"}, {"properties", {
+            {"all", { {"type", "boolean"}, {"description", "include shaders without issues (default false)"} }},
+            {"wait_for_compile", { {"type", "boolean"}, {"description", "wait for the next compilation before reporting (default false)"} }},
+            {"timeout_ms", { {"type", "integer"}, {"description", "max time to wait for a compilation (default 5000)"} }}
+        }} },
+        [](const Json& _args) {
+            if (_args.value("wait_for_compile", false))
+                vera::waitForShaderCompile(vera::getShaderCompileCount(), _args.value("timeout_ms", 5000), 250);
+            Json errors = sandbox.shaderErrors(_args.value("all", false));
+            vera::McpServer::ToolResult rta(GlslViewer::shaderErrorsToString(errors));
+            rta.structured = errors;
+            return rta;
+        }, true);
+
+    server.addTool("set_shader",
+        "Replace the fragment or vertex shader source in memory (files are not modified; editing the loaded file reloads it again). "
+        "Waits for the compilation and returns the resulting errors.",
+        Json{ {"type", "object"}, {"properties", {
+            {"stage", { {"type", "string"}, {"enum", {"fragment", "vertex"}}, {"description", "shader stage (default fragment)"} }},
+            {"source", { {"type", "string"}, {"description", "complete GLSL source; #include directives are resolved"} }},
+            {"timeout_ms", { {"type", "integer"}, {"description", "max time to wait for the compilation (default 5000)"} }}
+        }}, {"required", {"source"}} },
+        [](const Json& _args) {
+            std::string stage = _args.value("stage", "fragment");
+            if (stage != "fragment" && stage != "vertex")
+                return vera::McpServer::ToolResult("stage should be 'fragment' or 'vertex'", true);
+            if (!_args.contains("source") || !_args["source"].is_string())
+                return vera::McpServer::ToolResult("missing 'source'", true);
+
+            uint64_t before = vera::getShaderCompileCount();
+            commandsMutex.lock();
+            sandbox.setSource(stage == "fragment" ? FRAGMENT : VERTEX, _args["source"].get<std::string>());
+            sandbox.resetShaders(files);
+            commandsMutex.unlock();
+
+            int timeout = _args.value("timeout_ms", 5000);
+            bool compiled = vera::waitForShaderCompile(before, timeout, 250) != before;
+            Json errors = sandbox.shaderErrors(false);
+            errors["compiled"] = compiled;
+            std::string text = compiled ? "" : "// no shader was compiled in " + vera::toString(timeout) + "ms\n";
+            vera::McpServer::ToolResult rta(text + GlslViewer::shaderErrorsToString(errors));
+            rta.structured = errors;
+            return rta;
+        });
+
+    server.addTool("capture_frame",
+        "Render and return the current frame as a PNG image. Optionally keep it on disk at 'path'.",
+        Json{ {"type", "object"}, {"properties", {
+            {"path", { {"type", "string"}, {"description", "where to save the PNG (default: a temporary file that is removed)"} }},
+            {"timeout_ms", { {"type", "integer"}, {"description", "max time to wait for the frame (default 10000)"} }}
+        }} },
+        [](const Json& _args) {
+            static std::atomic<int> counter(0);
+            std::string path = _args.value("path", "");
+            bool keep = !path.empty();
+            if (!keep) {
+                const char* tmp = getenv("TMPDIR");
+                std::string dir = tmp ? tmp : "/tmp/";
+                if (dir.back() != '/') dir += "/";
+                path = dir + "glslViewer-" + server.getInstanceId() + "-" + vera::toString(counter++) + ".png";
+            }
+            if (!vera::haveExt(path, "png"))
+                return vera::McpServer::ToolResult("path should be a .png file", true);
+            remove(path.c_str());
+
+            vera::CommandResult cmd = commandsExecute("screenshot," + path);
+            if (!cmd.ok())
+                return vera::McpServer::ToolResult(cmd.error, true);
+
+            int timeout = _args.value("timeout_ms", 10000);
+            auto start = std::chrono::steady_clock::now();
+            while (!pngIsComplete(path)) {
+                if (std::chrono::steady_clock::now() - start > std::chrono::milliseconds(timeout))
+                    return vera::McpServer::ToolResult("timeout waiting for the frame to be saved", true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+
+            std::ifstream in(path, std::ios::binary);
+            std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            in.close();
+            if (!keep)
+                remove(path.c_str());
+
+            vera::McpServer::ToolResult rta( vera::toString(vera::getWindowWidth()) + "x" + vera::toString(vera::getWindowHeight()) + " frame" + (keep ? " saved to " + path : "") );
+            rta.images.push_back( { vera::encodeBase64((const unsigned char*)data.data(), data.size()), "image/png" } );
+            return rta;
+        }, false);
+
+    server.addResource("glslviewer://shader/fragment", "fragment shader", "Current fragment shader source with #includes resolved", "text/x-glsl",
+        [](){ return sandbox.getSource(FRAGMENT); });
+    server.addResource("glslviewer://shader/vertex", "vertex shader", "Current vertex shader source with #includes resolved", "text/x-glsl",
+        [](){ return sandbox.getSource(VERTEX); });
+    server.addResource("glslviewer://errors", "shader errors", "Compilation state of every shader", "application/json",
+        [](){ return sandbox.shaderErrors(true).dump(2); });
+    server.addResource("glslviewer://commands", "commands", "Every console command with its usage", "text/plain",
+        [](){ return vera::commandsHelp(commands); });
+
+    if (mcpMode) {
+        server.setOnClose([](){ bTerminate = true; });
+        if (!server.startStdio())
+            std::cerr << "// MCP: couldn't start the stdio server" << std::endl;
+    }
+
+    if (mcpListen && !server.startListening())
+        std::cerr << "// MCP: couldn't listen for brokers" << std::endl;
 }
 
 #endif

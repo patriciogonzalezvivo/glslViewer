@@ -84,6 +84,10 @@ namespaced by its filename.
 | `-E` | `<command>` | Same as `-e` but **exit** after the commands run (useful for headless/CI). |
 | `-p`, `--port` | `<OSC_port>` | Open an OSC listening port for commands. |
 | `--noncurses` | | Disable the ncurses console UI (plain stdin/stdout). |
+| `--mcp` | | Serve the commands as an MCP server on stdin/stdout (the agent spawns glslViewer). Disables the console. |
+| `--mcp-listen` | | Keep the console and also listen on a private socket so an MCP broker can find and drive this instance. |
+| `--mcp-broker` | | No window: run an MCP broker on stdin/stdout that lists, launches, drives and closes glslViewer instances. Register it once in your agent. |
+| `--mcp-id` | `<id>` | Unique instance id (default: `$VERA_MCP_ID` or `glslViewer-<random>`). |
 
 ## Info
 

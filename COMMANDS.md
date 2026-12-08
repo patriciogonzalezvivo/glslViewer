@@ -4,7 +4,9 @@ Commands are comma-separated (`command,arg1,arg2`). They can be sent:
 
 - at startup with `-e <command>` / `-E <command>` (see [ARGUMENTS.md](ARGUMENTS.md)),
 - interactively in the console (unless `--noncurses`),
-- over OSC when a port is open (`-p <port>`).
+- over OSC when a port is open (`-p <port>`),
+- from AI agents through MCP (`run_command` tool, see [AGENTS.md](AGENTS.md#agentic-integration-mcp)),
+- from JavaScript when compiled to WASM (`Module.command("...")`).
 
 Most getters/setters follow the pattern **"no args → print current value, with args → set it."** In the tables, `[ ]` marks optional arguments and `|` marks a choice.
 
@@ -60,6 +62,7 @@ Most getters/setters follow the pattern **"no args → print current value, with
 | `frag[,<filename>]` | Return, or save to file, the fragment shader source. |
 | `vert[,<filename>]` | Return, or save to file, the vertex shader source. |
 | `reload[,<filename>]` | Reload one or all files. |
+| `errors[,all\|wait[,<ms>]]` | Print shader compilation errors/warnings mapped to their original file and line. `all` lists the state of every shader (main, buffers, passes, models…); `wait` blocks until the next compilation (default 5000 ms). |
 | `define,<KEYWORD>[,<VALUE>]` | Add a `#define` to the shader (see [DEFINES.md](DEFINES.md)). |
 | `undefine,<KEYWORD>` | Remove a `#define`. |
 | `error_screen,on\|off` | Enable/disable the magenta error screen on shader errors. |
