@@ -39,6 +39,7 @@ namespaced by its filename.
 | `-m`, `--mouse` | `<mouse>` | Open a specific mouse device (non-GLFW drivers). Ex: `/dev/input/mice`. |
 | `-msaa` | | Enable 4× MSAA. |
 | `-major` / `-minor` | `<n>` | Request a specific OpenGL major/minor version. |
+| `--gpu` | `auto\|discrete\|integrated` | GPU to render on hybrid-graphics machines (Linux). `auto` (default) offloads to the discrete NVIDIA/AMD GPU; `integrated` keeps the default one (saves battery). Same as the `VERA_GPU` environment variable. |
 
 ## Textures & environment
 

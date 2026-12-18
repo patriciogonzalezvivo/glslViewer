@@ -39,7 +39,8 @@ Wherever `on|off` is accepted, `true|false`, `yes|no` and `1|0` work too (case i
 | `vsync[,on\|off]` | Enable/disable VSync (on by default). |
 | `wait,<seconds>` | Wait N seconds before running the next command. |
 | `update` | Force all uniforms to be updated. |
-| `screenshot[,<filename>]` | Save a screenshot. |
+| `screenshot[,<filename>[,<pass>]]` | Save a screenshot, or one render pass instead of the final frame (`u_buffer0`, `u_doubleBuffer0`, `u_sceneBuffer0`, `u_scene`, `u_sceneNormal`, `u_scenePosition`; see `buffers,list`). |
+| `stats[,reset\|json]` | Rolling render statistics of the last frames, in ms: time between frames, CPU time and GPU time (when the driver supports timer queries). Frames only render when something changes, so use `fullFps,on` to benchmark. |
 | `sequence,<from_sec>,<to_sec>[,<fps>]` | Save a PNG sequence between two seconds (default 24 fps). |
 | `secs,<A>,<B>[,<fps>]` | Save images from second A to B (default 24 fps). |
 | `frames,<A>,<B>[,<fps>]` | Save images from frame A to B (default 24 fps). |
@@ -50,6 +51,7 @@ Wherever `on|off` is accepted, `true|false`, `yes|no` and `1|0` work too (case i
 
 | Command | Description |
 |---|---|
+| `window_size[,<width>,<height>]` | Return or set the window size (applied on the next frame). |
 | `window_width` | Return the window width. |
 | `window_height` | Return the window height. |
 | `screen_size` | Return the screen size. |

@@ -86,11 +86,15 @@ Instances are told apart by a unique **instance id** (`glslViewer-4f3a9c`; overr
 | Tool | Purpose |
 |---|---|
 | `instance_info` | Id, version, pid, cwd, loaded files (path + type), window size, OSC port. |
-| `run_command` | Any [console command](COMMANDS.md), several separated by new lines. It returns what they printed, plus errors. |
+| `run_command` | Any [console command](COMMANDS.md), several separated by new lines (or as a `commands` array). It returns what they printed, plus errors. |
 | `list_commands`, `help` | Discover commands and their usage. |
 | `get_shader_errors` | Compilation state of every shader (main, buffers, passes, models…) with errors and warnings **mapped to the original file and line** (through `#include`s). `wait_for_compile: true` waits for the next compilation, for example right after editing a file. |
 | `set_shader` | Replace the fragment or vertex source in memory without touching files. Relative `#include`s resolve from the loaded file's folder. Waits for the compilation and returns its errors. |
-| `capture_frame` | Renders the next frame and returns it as a PNG image plus its size (`WxH frame`). Optional `path` (a `.png` to keep) and `timeout_ms` (default 10000). |
+| `capture_frame` | Renders the next frame and returns it as a PNG image plus its size (`WxH frame`). Optional `path` (a `.png` to keep), `buffer` (a render pass such as `u_buffer0`, `u_doubleBuffer0`, `u_scene`, `u_sceneNormal` instead of the final frame) and `timeout_ms` (default 10000). |
+| `diff_frames` | Compares two PNGs (`a`, `b`), or `a` against the live frame when `b` is omitted. Returns mean error, RMSE, PSNR, % of pixels over `threshold`, the bounding box of the changes and a heatmap image. Optional `buffer`, `heatmap_path`. |
+| `benchmark` | Renders at full speed for `duration_ms` and returns frame, CPU and GPU time (ms) and fps. The same numbers are in the `stats` command. |
+| `capture_variants` | `{variants: [{name, commands}], restore?, buffer?}`: runs each variant's commands (uniforms, defines, camera, …), waits for recompilation and returns one image per variant plus per-variant errors. |
+| `capture_turntable` | `{frames?: 8}`: orbits the camera around its target, returns one image per view and restores the camera. |
 
 Resources:
 - `glslviewer://shader/fragment` and `glslviewer://shader/vertex` (sources with `#include`s resolved);

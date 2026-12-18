@@ -2393,9 +2393,53 @@ bool GlslViewer::haveChange() {
             screenshotPending();
 }
 
-void GlslViewer::requestScreenshot(const std::string& _file) {
+void GlslViewer::requestScreenshot(const std::string& _file, const std::string& _target) {
     std::lock_guard<std::mutex> lock(m_screenshotMutex);
     m_screenshotRequest = _file;
+    m_screenshotTargetRequest = _target;
+}
+
+static bool passIndex(const std::string& _name, const std::string& _prefix, size_t& _index) {
+    if (_name.size() <= _prefix.size() || _name.compare(0, _prefix.size(), _prefix) != 0)
+        return false;
+    for (size_t i = _prefix.size(); i < _name.size(); i++)
+        if (!isdigit((unsigned char)_name[i]))
+            return false;
+    _index = (size_t)vera::toInt(_name.substr(_prefix.size()));
+    return true;
+}
+
+vera::Fbo* GlslViewer::getPassFbo(const std::string& _name) {
+    std::string name = _name.compare(0, 2, "u_") == 0 ? _name : "u_" + _name;
+    size_t i = 0;
+    if (passIndex(name, "u_buffer", i))
+        return i < uniforms.buffers.size() ? uniforms.buffers[i] : nullptr;
+    if (passIndex(name, "u_doubleBuffer", i))
+        return i < uniforms.doubleBuffers.size() ? uniforms.doubleBuffers[i]->src : nullptr;
+    if (passIndex(name, "u_sceneBuffer", i))
+        return i < m_sceneRender.buffersFbo.size() ? m_sceneRender.buffersFbo[i] : nullptr;
+    if (name == "u_scene")
+        return m_sceneRender.renderFbo.isAllocated() ? &m_sceneRender.renderFbo : nullptr;
+    if (name == "u_sceneNormal")
+        return m_sceneRender.normalFbo.isAllocated() ? &m_sceneRender.normalFbo : nullptr;
+    if (name == "u_scenePosition")
+        return m_sceneRender.positionFbo.isAllocated() ? &m_sceneRender.positionFbo : nullptr;
+    return nullptr;
+}
+
+std::vector<std::string> GlslViewer::getPassNames() {
+    std::vector<std::string> names;
+    for (size_t i = 0; i < uniforms.buffers.size(); i++)
+        names.push_back("u_buffer" + vera::toString(i));
+    for (size_t i = 0; i < uniforms.doubleBuffers.size(); i++)
+        names.push_back("u_doubleBuffer" + vera::toString(i));
+    for (size_t i = 0; i < m_sceneRender.buffersFbo.size(); i++)
+        names.push_back("u_sceneBuffer" + vera::toString(i));
+    const char* scene[] = { "u_scene", "u_sceneNormal", "u_scenePosition" };
+    for (size_t i = 0; i < 3; i++)
+        if (getPassFbo(scene[i]))
+            names.push_back(scene[i]);
+    return names;
 }
 
 bool GlslViewer::screenshotPending() {
@@ -3047,7 +3091,9 @@ void GlslViewer::renderPrep() {
         std::lock_guard<std::mutex> lock(m_screenshotMutex);
         if (screenshotFile == "" && m_screenshotRequest != "") {
             screenshotFile = m_screenshotRequest;
+            screenshotTarget = m_screenshotTargetRequest;
             m_screenshotRequest = "";
+            m_screenshotTargetRequest = "";
         }
     }
 
@@ -3749,9 +3795,17 @@ void GlslViewer::renderDone() {
     }
     // SCREENSHOT 
     else if (screenshotFile != "") {
-        onScreenshot(screenshotFile);
+        vera::Fbo* pass = screenshotTarget != "" ? getPassFbo(screenshotTarget) : nullptr;
+        if (pass)
+            onPassScreenshot(screenshotFile, pass);
+        else {
+            if (screenshotTarget != "")
+                std::cerr << "Can't capture '" << screenshotTarget << "': that render pass doesn't exist" << std::endl;
+            onScreenshot(screenshotFile);
+        }
         std::lock_guard<std::mutex> lock(m_screenshotMutex);
         screenshotFile = "";
+        screenshotTarget = "";
     }
 
     vera::resetChange();
@@ -4206,6 +4260,15 @@ void GlslViewer::onScreenshot(std::string _file) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_DST_ALPHA);
     }
+}
+
+void GlslViewer::onPassScreenshot(const std::string& _file, vera::Fbo* _fbo) {
+    int width = _fbo->getWidth();
+    int height = _fbo->getHeight();
+    auto pixels = std::unique_ptr<unsigned char[]>(new unsigned char [width * height * 4]);
+    vera::readPixels(_fbo->getId(), 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.get());
+    if (vera::savePixels(_file, pixels.get(), width, height))
+        std::cout << "Screenshot saved to " << _file << std::endl;
 }
 
 void GlslViewer::onPlot() {

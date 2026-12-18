@@ -97,6 +97,7 @@ public:
     void                onWindowResize( int _newWidth, int _newHeight );
     void                onFileChange( WatchFileList &_files, int _index );
     void                onScreenshot( std::string _file );
+    void                onPassScreenshot( const std::string& _file, vera::Fbo* _fbo );
     void                onPlot();
    
     // Include folders
@@ -108,7 +109,13 @@ public:
     // Screenshot file for the frame being rendered. Only the render thread may
     // write it; other threads (console, MCP) call requestScreenshot() instead.
     std::string         screenshotFile;
-    void                requestScreenshot(const std::string& _file);
+    std::string         screenshotTarget;       // render pass to save instead of the final frame ("" = final frame)
+    void                requestScreenshot(const std::string& _file, const std::string& _target = "");
+
+    // Render pass by uniform name (ex: u_buffer0, u_doubleBuffer1, u_scene, u_sceneNormal, u_scenePosition,
+    // u_sceneBuffer0) or nullptr. Names without the "u_" prefix are accepted too.
+    vera::Fbo*          getPassFbo(const std::string& _name);
+    std::vector<std::string> getPassNames();
 
     // Orbit distance framing the scene like _legacyDist did at the old ~58.31 deg default FOV.
     float               fitDistance(const vera::Camera* _cam, float _legacyDist) const;
@@ -135,6 +142,7 @@ protected:
     // start of the next frame (see renderPrep()).
     std::mutex          m_screenshotMutex;
     std::string         m_screenshotRequest;
+    std::string         m_screenshotTargetRequest;
 
     void                _updateBuffers();
     void                _renderBuffers();

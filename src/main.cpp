@@ -37,6 +37,7 @@
 #include "core/tools/text.h"
 #include "core/tools/record.h"
 #include "core/tools/console.h"
+#include "core/tools/frameStats.h"
 #if !defined(__EMSCRIPTEN__)
 #include "vera/ui/mcpServer.h"
 #include "vera/ui/mcpBroker.h"
@@ -64,6 +65,9 @@ int                         textureCounter  = 0;        // number of textures to
 bool                        vFlip           = true;     // texture flip state 
 bool                        bScreensaverMode = false;
 bool                        bRunAtFullFps = false;
+FrameStats                  frameStats;
+std::atomic<int>            pendingWindowWidth(0);      // window size asked from other threads, applied by the main loop
+std::atomic<int>            pendingWindowHeight(0);
 bool                        bTerminate = false;
 bool                        bStreamsPlaying = true;
 
@@ -373,6 +377,12 @@ void loop() {
     vera::updateGL();
     glClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT );
 
+    if (pendingWindowWidth.load() > 0 && pendingWindowHeight.load() > 0) {
+        vera::setWindowSize(pendingWindowWidth.load(), pendingWindowHeight.load());
+        pendingWindowWidth.store(0);
+        pendingWindowHeight.store(0);
+    }
+
 
     #ifdef __EMSCRIPTEN__
     // Excecute commands in the main loop in WASM/EMSCRIPTEN project because there is no multiple threads
@@ -395,6 +405,7 @@ void loop() {
     //  - render lighmaps (3D scenes only)
     //  - render normal/possition/extra g buffers (3D scenes only)
     //  - start the recording FBO (when recording)
+    frameStats.begin();
     sandbox.renderPrep();
 
     // Render the main 2D Shader on a billboard or 3D Scene when there is geometry models
@@ -418,6 +429,7 @@ void loop() {
     //  - save image/frame if it's needed
     //  - anouncing the first pass have been made
     sandbox.renderDone();
+    frameStats.end();
 
 #ifndef __EMSCRIPTEN__
     if ( bTerminate && !sandbox.screenshotPending() )
@@ -565,6 +577,19 @@ int main(int argc, char **argv) {
             haveGeometry = true;
         }
         else if (   argument == "-noncurses"|| argument == "--noncurses"    )   commands_ncurses = false;
+        #if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
+        // VERA reads VERA_GPU when it creates the window (after this pass)
+        else if (   argument == "--gpu" ) {
+            std::string gpu = ++i < argc ? std::string(argv[i]) : "";
+            if (gpu == "auto" || gpu == "discrete" || gpu == "integrated") {
+                // VERA restarts the app on the integrated GPU when the discrete one fails
+                if (!getenv("VERA_GPU_FALLBACK"))
+                    setenv("VERA_GPU", gpu.c_str(), 1);
+            }
+            else
+                std::cerr << "Argument '" << argument << "' should be followed by auto, discrete or integrated. Skipping argument." << std::endl;
+        }
+        #endif
         #if !defined(__EMSCRIPTEN__)
         else if (   argument == "--mcp" ) {
             // stdin/stdout are used by the MCP protocol
@@ -654,7 +679,7 @@ int main(int argc, char **argv) {
                 #endif
                     argument == "--major"   || argument == "--major"        || 
                     argument == "--minor"   || argument == "--minor"        ||
-                    argument == "--mcp-id" ) {
+                    argument == "--gpu"     || argument == "--mcp-id" ) {
             i++;
         }
         
@@ -1438,6 +1463,44 @@ void commandsInit() {
     },
     "about", "about glslViewer", true));
 
+    commands.push_back(Command("window_size", [&](const std::string& _line){
+        std::vector<std::string> values = vera::split(_line,',');
+        if (values.size() == 1) {
+            std::cout << vera::getWindowWidth() << ',' << vera::getWindowHeight() << std::endl;
+            return true;
+        }
+        else if (values.size() == 3) {
+            int width = vera::toInt(values[1]);
+            int height = vera::toInt(values[2]);
+            if (width < 1 || height < 1 || width > 16384 || height > 16384) {
+                std::cerr << "window_size expects a width and height between 1 and 16384" << std::endl;
+                return false;
+            }
+            pendingWindowHeight.store(height);
+            pendingWindowWidth.store(width);
+            return true;
+        }
+        return false;
+    },
+    "window_size[,<width>,<height>]", "return or set the size of the window (applied on the next frame)", false));
+
+    commands.push_back(Command("stats", [&](const std::string& _line){
+        if (_line == "stats") {
+            std::cout << FrameStats::toString(frameStats.report());
+            return true;
+        }
+        else if (_line == "stats,json") {
+            std::cout << frameStats.report().dump() << std::endl;
+            return true;
+        }
+        else if (_line == "stats,reset") {
+            frameStats.reset();
+            return true;
+        }
+        return false;
+    },
+    "stats[,reset|json]", "rolling render statistics of the last frames in ms: time between frames, CPU time and GPU time (when supported). Frames only render when something changes, use fullFps,on to benchmark", false));
+
     commands.push_back(Command("window_width", [&](const std::string& _line){ 
         if (_line == "window_width") {
             std::cout << vera::getWindowWidth() << std::endl;
@@ -1527,9 +1590,20 @@ void commandsInit() {
             sandbox.requestScreenshot(values[1]);
             return true;
         }
+        else if (values.size() == 3) {
+            if (!sandbox.getPassFbo(values[2])) {
+                std::string names;
+                for (const std::string& name : sandbox.getPassNames())
+                    names += (names.empty() ? "" : ", ") + name;
+                std::cerr << "Unknown render pass '" << values[2] << "'. Available: " << (names.empty() ? "none" : names) << std::endl;
+                return false;
+            }
+            sandbox.requestScreenshot(values[1], values[2]);
+            return true;
+        }
         return false;
     },
-    "screenshot[,<filename>]", "saves a screenshot to a filename", false, vera::COMMAND_WRITES_FILES));
+    "screenshot[,<filename>[,<pass>]]", "saves a screenshot to a filename, or one of the render passes (ex: u_buffer0, u_doubleBuffer0, u_scene, u_sceneNormal, u_scenePosition)", false, vera::COMMAND_WRITES_FILES));
 
     commands.push_back(Command("sequence", [&](const std::string& _line){ 
         std::vector<std::string> values = vera::split(_line,',');
@@ -2295,6 +2369,7 @@ void printUsage(char * executableName) {
     std::cerr << "      -l  or --life-coding        # live code mode, where the billboard is allways visible" << std::endl;
     std::cerr << "      -ss or --screensaver        # screensaver mode, any pressed key will exit" << std::endl;
     std::cerr << "      --headless                  # headless rendering" << std::endl;
+    std::cerr << "      --gpu <mode>                # GPU on hybrid-graphics machines: auto (default), discrete or integrated (also VERA_GPU=<mode>)" << std::endl;
     std::cerr << "      --nocursor                  # hide cursor" << std::endl;
     std::cerr << "      --nofloor                   # hide cursor" << std::endl;
     std::cerr << "      --noncurses                 # disable ncurses command interface" << std::endl;
@@ -2454,7 +2529,9 @@ void mcpInit() {
         "run_command (one per line, comma separated arguments, ex: 'camera_position,0,0,5'); use "
         "list_commands and help to discover them. Running a command without arguments usually prints "
         "its current value. Use get_shader_errors after editing shader files (they hot reload), "
-        "set_shader to try new code without touching files and capture_frame to see the result.");
+        "set_shader to try new code without touching files and capture_frame to see the result (also of a single render "
+        "pass with 'buffer'). diff_frames compares images, benchmark measures render cost, capture_variants and "
+        "capture_turntable return several views in one call.");
 
     server.addCommandTools(commands, commandsExecute);
 
@@ -2522,7 +2599,164 @@ void mcpInit() {
             return rta;
         });
 
-    server.addCaptureFrameTool([](const std::string& _path) { return commandsExecute("screenshot," + _path); });
+    Json passProperty = { {"buffer", { {"type", "string"}, {"description", "render pass to capture instead of the final frame (ex: u_buffer0, u_doubleBuffer0, u_scene, u_sceneNormal, u_scenePosition; see buffers,list)"} }} };
+    auto capture = [](const std::string& _path, const Json& _args) {
+        std::string pass = _args.value("buffer", "");
+        return commandsExecute("screenshot," + _path + (pass.empty() ? "" : "," + pass));
+    };
+    server.addCaptureFrameTool(capture, 10000, passProperty);
+    server.addDiffFramesTool(capture, 10000, passProperty);
+
+    server.addTool("benchmark",
+        "Measure rendering cost: renders at full speed for duration_ms and returns frame time, CPU time and GPU time "
+        "(when the driver supports it) in milliseconds, plus fps. frame_ms is capped by vsync, so compare cpu_ms and gpu_ms "
+        "before and after an optimization.",
+        Json{ {"type", "object"}, {"properties", {
+            {"duration_ms", { {"type", "integer"}, {"description", "measuring time (default 2000, max 30000)"} }},
+            {"warmup_ms", { {"type", "integer"}, {"description", "time to render before measuring (default 300)"} }}
+        }} },
+        [](const Json& _args) {
+            int duration = std::max(100, std::min(30000, _args.value("duration_ms", 2000)));
+            int warmup = std::max(0, std::min(10000, _args.value("warmup_ms", 300)));
+
+            bool wasFullFps = bRunAtFullFps;
+            bRunAtFullFps = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(warmup));
+            frameStats.reset();
+            std::this_thread::sleep_for(std::chrono::milliseconds(duration));
+            Json report = frameStats.report();
+            bRunAtFullFps = wasFullFps;
+
+            report["window"] = Json{ {"width", vera::getWindowWidth()}, {"height", vera::getWindowHeight()} };
+            vera::McpServer::ToolResult rta(FrameStats::toString(report) + (report.contains("gpu_ms") ? "" : "// gpu_ms is not available on this driver\n"));
+            rta.structured = report;
+            return rta;
+        }, true);
+
+    server.addTool("capture_variants",
+        "Render several variations of the scene and return one image per variation, in one call. Each variant is a list of "
+        "commands (ex: 'u_hue,0.3', 'define,SHADOWS,1', 'camera_position,0,2,5') run before capturing. Shader compilation errors "
+        "of every variant are reported. Use it for parameter sweeps, A/B comparisons, define/compatibility checks and look-dev. "
+        "State is NOT restored unless 'restore' is given.",
+        Json{ {"type", "object"}, {"properties", {
+            {"variants", { {"type", "array"}, {"description", "up to 16 variants"}, {"items", { {"type", "object"}, {"properties", {
+                {"name", { {"type", "string"}, {"description", "label for the variant"} }},
+                {"commands", { {"description", "command line(s): a string (several separated by new lines) or an array of strings"} }}
+            }}, {"required", {"commands"}} }} }},
+            {"restore", { {"description", "command line(s) run after the last capture to undo the variants"} }},
+            {"buffer", passProperty["buffer"]},
+            {"settle_ms", { {"type", "integer"}, {"description", "time to wait for a shader recompilation after a variant's commands (default 300)"} }}
+        }}, {"required", {"variants"}} },
+        [](const Json& _args) {
+            if (!_args.contains("variants") || !_args["variants"].is_array() || _args["variants"].empty())
+                return vera::McpServer::ToolResult("missing 'variants'", true);
+            if (_args["variants"].size() > 16)
+                return vera::McpServer::ToolResult("too many variants (max 16)", true);
+
+            auto lines = [](const Json& _commands) {
+                std::vector<std::string> rta;
+                if (_commands.is_string())
+                    rta = vera::split(_commands.get<std::string>(), '\n');
+                else if (_commands.is_array())
+                    for (size_t i = 0; i < _commands.size(); i++)
+                        if (_commands[i].is_string())
+                            rta.push_back(_commands[i].get<std::string>());
+                return rta;
+            };
+
+            int settle = _args.value("settle_ms", 300);
+            Json captureArgs = Json::object();
+            if (_args.contains("buffer"))
+                captureArgs["buffer"] = _args["buffer"];
+
+            vera::McpServer::ToolResult rta;
+            Json summary = Json::array();
+            for (size_t i = 0; i < _args["variants"].size(); i++) {
+                const Json& variant = _args["variants"][i];
+                std::string name = variant.value("name", "variant " + vera::toString(i));
+                std::string problems;
+
+                uint64_t before = vera::getShaderCompileCount();
+                for (const std::string& line : lines(variant.contains("commands") ? variant["commands"] : Json()))
+                    if (!line.empty()) {
+                        vera::CommandResult cmd = commandsExecute(line);
+                        if (!cmd.ok())
+                            problems += "  '" + line + "': " + (cmd.error.empty() ? cmd.statusString() : cmd.error) + "\n";
+                    }
+                vera::waitForShaderCompile(before, settle, 250);
+
+                Json errors = sandbox.shaderErrors(false);
+                if (errors.value("errors", 0) > 0)
+                    problems += GlslViewer::shaderErrorsToString(errors);
+
+                vera::McpServer::ToolResult shot = server.runTool("capture_frame", captureArgs);
+                if (shot.isError)
+                    problems += "  capture failed: " + shot.text + "\n";
+                for (size_t j = 0; j < shot.images.size(); j++)
+                    rta.images.push_back(shot.images[j]);
+
+                rta.text += "[" + vera::toString(i) + "] " + name + (problems.empty() ? ": ok\n" : ":\n" + problems);
+                summary.push_back( Json{ {"name", name}, {"ok", problems.empty()}, {"image", shot.isError ? -1 : (int)rta.images.size() - 1} } );
+            }
+
+            for (const std::string& line : lines(_args.contains("restore") ? _args["restore"] : Json()))
+                if (!line.empty())
+                    commandsExecute(line);
+
+            rta.structured = Json{ {"variants", summary} };
+            return rta;
+        });
+
+    server.addTool("capture_turntable",
+        "Orbit the camera around its target (vertical axis) and return one image per step, then restore the camera. "
+        "Useful to inspect models, normals and materials from every side.",
+        Json{ {"type", "object"}, {"properties", {
+            {"frames", { {"type", "integer"}, {"description", "number of views around the model (default 8, max 36)"} }},
+            {"buffer", passProperty["buffer"]},
+            {"settle_ms", { {"type", "integer"}, {"description", "time to wait between moving the camera and capturing (default 100)"} }}
+        }} },
+        [](const Json& _args) {
+            int frames = std::max(1, std::min(36, _args.value("frames", 8)));
+            int settle = std::max(0, _args.value("settle_ms", 100));
+
+            auto readVec = [](const std::string& _command, glm::vec3& _v) {
+                vera::CommandResult cmd = commandsExecute(_command);
+                std::vector<std::string> values = vera::split(cmd.output, ',');
+                if (!cmd.ok() || values.size() != 3)
+                    return false;
+                _v = glm::vec3(vera::toFloat(values[0]), vera::toFloat(values[1]), vera::toFloat(values[2]));
+                return true;
+            };
+
+            glm::vec3 position, target;
+            if (!readVec("camera_position", position) || !readVec("camera_look_at", target))
+                return vera::McpServer::ToolResult("can't read the camera", true);
+
+            Json captureArgs = Json::object();
+            if (_args.contains("buffer"))
+                captureArgs["buffer"] = _args["buffer"];
+
+            glm::vec3 offset = position - target;
+            vera::McpServer::ToolResult rta;
+            for (int i = 0; i < frames; i++) {
+                float a = 2.0f * 3.14159265f * (float)i / (float)frames;
+                glm::vec3 p = target + glm::vec3(offset.x * cos(a) + offset.z * sin(a), offset.y, -offset.x * sin(a) + offset.z * cos(a));
+                commandsExecute("camera_position," + vera::toString(p.x, 5) + "," + vera::toString(p.y, 5) + "," + vera::toString(p.z, 5));
+                std::this_thread::sleep_for(std::chrono::milliseconds(settle));
+
+                vera::McpServer::ToolResult shot = server.runTool("capture_frame", captureArgs);
+                if (shot.isError) {
+                    rta.text += "view " + vera::toString(i) + ": " + shot.text + "\n";
+                    rta.isError = true;
+                    break;
+                }
+                rta.images.push_back(shot.images[0]);
+                rta.text += "view " + vera::toString(i) + ": " + vera::toString((int)(a * 180.0f / 3.14159265f)) + " deg\n";
+            }
+
+            commandsExecute("camera_position," + vera::toString(position.x, 5) + "," + vera::toString(position.y, 5) + "," + vera::toString(position.z, 5));
+            return rta;
+        });
 
     server.addResource("glslviewer://shader/fragment", "fragment shader", "Current fragment shader source with #includes resolved", "text/x-glsl",
         [](){ return sandbox.getSource(FRAGMENT); });
