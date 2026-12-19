@@ -191,9 +191,10 @@ PYBIND11_MODULE(PyGlslViewer, m) {
 
         .def("setType", &vera::Light::setType, py::arg("_type"))
         .def("setColor",&vera::Light::setColor, py::arg("_r"), py::arg("_g"), py::arg("_b"))
-        .def("setDirection",&vera::Light::setDirection, py::arg("_x"), py::arg("_y"), py::arg("_z"))
+        .def("setDirection",py::overload_cast<float,float,float>(&vera::Light::setDirection), py::arg("_x"), py::arg("_y"), py::arg("_z"))
         .def("setIntensity",&vera::Light::setIntensity, py::arg("_intensity"))
         .def("setFallOff",&vera::Light::setFallOff, py::arg("_falloff"))
+        .def("setSpotAngle",&vera::Light::setSpotAngle, py::arg("_angle"), py::arg("_blend") = 0.15f)
     ;
 
     py::enum_<ShaderType>(m, "ShaderType")

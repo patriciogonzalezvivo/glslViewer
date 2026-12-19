@@ -85,7 +85,7 @@ Channels follow a consistent pattern:
 | Define | Meaning |
 |---|---|
 | `LIGHT_SHADOWMAP` | Value is the shadow-map sampler name (`u_lightShadowMap`); enables the shadow pass. |
-| `LIGHT_SHADOWMAP_SIZE` | Shadow-map resolution. |
+| `LIGHT_SHADOWMAP_SIZE` | Shadow map resolution, for shaders that sample `u_lightShadowMap` through `u_lightMatrix`. New shaders can use `u_lightShadowMapSize` or `vera/lights.glsl` instead. |
 | `SUN` | A sun/directional light is present. |
 
 ## Scene & environment (automatic)

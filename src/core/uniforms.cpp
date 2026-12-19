@@ -333,43 +333,11 @@ bool Uniforms::feedTo(vera::Shader *_shader, bool _lights, bool _buffers ) {
 
     
     if (_lights) {
-        // Pass Light Uniforms
-        if (lights.size() == 1) {
-            vera::LightsMap::iterator it = lights.begin();
-            _shader->setUniform("u_lightColor", it->second->color);
-            _shader->setUniform("u_lightIntensity", it->second->intensity);
-            // if (it->second->getLightType() != vera::LIGHT_DIRECTIONAL)
-            _shader->setUniform("u_light", it->second->getPosition());
-            if (it->second->getLightType() == vera::LIGHT_DIRECTIONAL || it->second->getLightType() == vera::LIGHT_SPOT)
-                _shader->setUniform("u_lightDirection", it->second->direction);
-            if (it->second->falloff > 0)
-                _shader->setUniform("u_lightFalloff", it->second->falloff);
-
-            _shader->setUniform("u_lightMatrix", it->second->getBiasMVPMatrix() );
-            _shader->setUniformDepthTexture("u_lightShadowMap", it->second->getShadowMap(), _shader->textureIndex++ );
-        }
-        else {
-            // TODO:
-            //      - Lights should be pass as structs?? 
-
-            for (vera::LightsMap::iterator it = lights.begin(); it != lights.end(); ++it) {
-                // The primary light keeps the key "default" (e.g. a glTF's first
-                // light is transferred into it) but is still exposed as u_light,
-                // matching the single-light case; the rest are u_light1, u_light2...
-                std::string name = (it->first == "default") ? "u_light" : "u_" + it->first;
-
-                _shader->setUniform(name + "Color", it->second->color);
-                _shader->setUniform(name + "Intensity", it->second->intensity);
-                // if (it->second->getLightType() != vera::LIGHT_DIRECTIONAL)
-                _shader->setUniform(name, it->second->getPosition());
-                if (it->second->getLightType() == vera::LIGHT_DIRECTIONAL || it->second->getLightType() == vera::LIGHT_SPOT)
-                    _shader->setUniform(name + "Direction", it->second->direction);
-                if (it->second->falloff > 0)
-                    _shader->setUniform(name +"Falloff", it->second->falloff);
-
-                _shader->setUniform(name + "Matrix", it->second->getBiasMVPMatrix() );
-                _shader->setUniformDepthTexture(name + "ShadowMap", it->second->getShadowMap(), _shader->textureIndex++ );
-            }
+        // The primary light is u_light* (a glTF's first light is transferred into "default"),
+        // the rest use their key: u_light1*, u_light2*...
+        for (vera::LightsMap::iterator it = lights.begin(); it != lights.end(); ++it) {
+            std::string name = (lights.size() == 1 || it->first == "default") ? "u_light" : "u_" + it->first;
+            it->second->feedTo(_shader, name);
         }
         
         if (activeCubemap) {

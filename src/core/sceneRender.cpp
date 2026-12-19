@@ -572,6 +572,7 @@ void SceneRender::updateBounds(Uniforms& _uniforms) {
         bbox.clean();
         bbox.expand(glm::vec3(0.0f));
     }
+    m_casters = bbox;
 
     m_area = glm::max(0.5f, glm::max(glm::length(bbox.min), glm::length(bbox.max)));
     m_center = 0.5f * (bbox.min + bbox.max);
@@ -1554,25 +1555,41 @@ void SceneRender::renderShadowMap(Uniforms& _uniforms) {
 
     TRACK_BEGIN("render:scene:shadowmap")
 
-    vera::Shader* shadowShader = nullptr;
-    for (vera::LightsMap::iterator lit = _uniforms.lights.begin(); lit != _uniforms.lights.end(); ++lit) {
-        if (dynamicShadows ||  lit->second->bChange || m_origin.bChange ) {
-            // Temporally move the MVP matrix from the view of the light 
-            glm::mat4 m = m_origin.getTransformMatrix();
-            // glm::mat4 p = lit->second->getProjectionMatrix();
-            // glm::mat4 v = lit->second->getViewMatrix();
-            
-            lit->second->bindShadowMap();
+    // Shadow casters in world space
+    const glm::mat4 originM = m_origin.getTransformMatrix();
+    vera::BoundingBox casters;
+    for (int c = 0; c < 8; c++) {
+        glm::vec3 p((c & 1) ? m_casters.max.x : m_casters.min.x,
+                    (c & 2) ? m_casters.max.y : m_casters.min.y,
+                    (c & 4) ? m_casters.max.z : m_casters.min.z);
+        casters.expand( glm::vec3(originM * glm::vec4(p, 1.0f)) );
+    }
 
-            shadowShader = m_floor.getBufferShader("shadow");
+    bool cameraChange = _uniforms.activeCamera && _uniforms.activeCamera->bChange;
+
+    for (vera::LightsMap::iterator lit = _uniforms.lights.begin(); lit != _uniforms.lights.end(); ++lit) {
+        vera::Light* light = lit->second;
+        bool cascades = light->needsCameraForShadows();
+        if (!dynamicShadows && !light->bChange && !m_origin.bChange && !(cascades && cameraChange) && light->getShadowTilesTotal() > 0)
+            continue;
+
+        light->updateShadowMap(casters, _uniforms.activeCamera);
+
+        for (int t = 0; t < light->getShadowTilesTotal(); t++) {
+            light->bindShadowMap(t);
+            const glm::mat4& P = light->getShadowProjectionMatrix(t);
+            const glm::mat4& V = light->getShadowViewMatrix(t);
+
+            vera::Shader* shadowShader = m_floor.getBufferShader("shadow");
             if (m_floor.getVbo() && shadowShader != nullptr) {
                 TRACK_BEGIN("render:scene:shadowmap:floor")
+                const glm::mat4 M = originM * m_floor.getTransformMatrix();
                 shadowShader->use();
                 _uniforms.feedTo( shadowShader, false );
-                shadowShader->setUniform( "u_modelViewProjectionMatrix", lit->second->getMVPMatrix( m_origin.getTransformMatrix() * m_floor.getTransformMatrix(), m_area ) );
-                shadowShader->setUniform( "u_projectionMatrix", lit->second->getProjectionMatrix() );
-                shadowShader->setUniform( "u_viewMatrix", lit->second->getViewMatrix() );
-                shadowShader->setUniform( "u_modelMatrix", m_origin.getTransformMatrix() * m_floor.getTransformMatrix() );
+                shadowShader->setUniform( "u_modelViewProjectionMatrix", P * V * M );
+                shadowShader->setUniform( "u_projectionMatrix", P );
+                shadowShader->setUniform( "u_viewMatrix", V );
+                shadowShader->setUniform( "u_modelMatrix", M );
                 shadowShader->setUniform( "u_model", m_origin.getPosition() + m_floor.getPosition() );
                 m_floor.render(shadowShader);
                 TRACK_END("render:scene:shadowmap:floor")
@@ -1583,31 +1600,25 @@ void SceneRender::renderShadowMap(Uniforms& _uniforms) {
                     continue;
 
                 shadowShader = mit->second->getBufferShader("shadow");
-                if (shadowShader != nullptr) {
-                    TRACK_BEGIN("render:scene:shadowmap:" + mit->second->getName())
+                if (shadowShader == nullptr)
+                    continue;
 
-                    // bind the shader
-                    shadowShader->use();
-
-                    // Update Uniforms and textures variables to the shader
-                    _uniforms.feedTo( shadowShader, false );
-
-                    // Pass special uniforms
-                    shadowShader->setUniform( "u_modelViewProjectionMatrix", lit->second->getMVPMatrix( m_origin.getTransformMatrix() * mit->second->getTransformMatrix(), m_area ) );
-                    shadowShader->setUniform( "u_projectionMatrix", lit->second->getProjectionMatrix() );
-                    shadowShader->setUniform( "u_viewMatrix", lit->second->getViewMatrix() );
-                    shadowShader->setUniform( "u_modelMatrix", m_origin.getTransformMatrix() * mit->second->getTransformMatrix() );
-                    shadowShader->setUniform( "u_model", m_origin.getPosition() + mit->second->getPosition() );
-                    mit->second->render(shadowShader);
-
-                    TRACK_END("render:scene:shadowmap:" + mit->second->getName())
-                }
+                TRACK_BEGIN("render:scene:shadowmap:" + mit->second->getName())
+                const glm::mat4 M = originM * mit->second->getTransformMatrix();
+                shadowShader->use();
+                _uniforms.feedTo( shadowShader, false );
+                shadowShader->setUniform( "u_modelViewProjectionMatrix", P * V * M );
+                shadowShader->setUniform( "u_projectionMatrix", P );
+                shadowShader->setUniform( "u_viewMatrix", V );
+                shadowShader->setUniform( "u_modelMatrix", M );
+                shadowShader->setUniform( "u_model", m_origin.getPosition() + mit->second->getPosition() );
+                mit->second->render(shadowShader);
+                TRACK_END("render:scene:shadowmap:" + mit->second->getName())
             }
-
-            lit->second->unbindShadowMap();
         }
+        light->unbindShadowMap();
     }
-    TRACK_END("shadowmap")
+    TRACK_END("render:scene:shadowmap")
 }
 
 void SceneRender::renderBackground(Uniforms& _uniforms) {

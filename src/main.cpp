@@ -2616,8 +2616,8 @@ void mcpInit() {
             {"warmup_ms", { {"type", "integer"}, {"description", "time to render before measuring (default 300)"} }}
         }} },
         [](const Json& _args) {
-            int duration = std::max(100, std::min(30000, _args.value("duration_ms", 2000)));
-            int warmup = std::max(0, std::min(10000, _args.value("warmup_ms", 300)));
+            int duration = (std::max)(100, (std::min)(30000, _args.value("duration_ms", 2000)));
+            int warmup = (std::max)(0, (std::min)(10000, _args.value("warmup_ms", 300)));
 
             bool wasFullFps = bRunAtFullFps;
             bRunAtFullFps = true;
@@ -2716,8 +2716,8 @@ void mcpInit() {
             {"settle_ms", { {"type", "integer"}, {"description", "time to wait between moving the camera and capturing (default 100)"} }}
         }} },
         [](const Json& _args) {
-            int frames = std::max(1, std::min(36, _args.value("frames", 8)));
-            int settle = std::max(0, _args.value("settle_ms", 100));
+            int frames = (std::max)(1, (std::min)(36, _args.value("frames", 8)));
+            int settle = (std::max)(0, _args.value("settle_ms", 100));
 
             auto readVec = [](const std::string& _command, glm::vec3& _v) {
                 vera::CommandResult cmd = commandsExecute(_command);

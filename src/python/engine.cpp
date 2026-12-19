@@ -96,12 +96,15 @@ void Engine::setSun(const vera::Light& _light) {
         uniforms.setSunPosition( _light.getPosition() * glm::vec3(1.0, -1.0, 1.0) );
     }
 
+    light->setType( _light.getLightType() );
     light->setPosition( _light.getPosition() );
-    light->setType(vera::LIGHT_POINT);
+    if (_light.getLightType() != vera::LIGHT_DIRECTIONAL)
+        light->setDirection( _light.direction );
+    light->setSpotAngle( _light.spotAngle, _light.spotBlend );
     light->color = _light.color;
-    light->direction = _light.direction;
     light->intensity = _light.intensity;
     light->falloff = _light.falloff;
+    light->bChange = true;
 }
 
 void Engine::setFps(int _fps) {

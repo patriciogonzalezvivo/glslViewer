@@ -1256,7 +1256,15 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
     },
     "sky_turbidity[,<sky_turbidty>]", "get or set the sky turbidity."));
 
-    // LIGTH
+    // LIGHT
+    // The commands act on the primary light: "default" (u_light), or the first one when a scene replaced it
+    auto primaryLight = [&]() -> vera::Light* {
+        vera::LightsMap::iterator it = uniforms.lights.find("default");
+        if (it == uniforms.lights.end())
+            it = uniforms.lights.begin();
+        return it != uniforms.lights.end() ? it->second : nullptr;
+    };
+
     _commands.push_back(Command("lights", [&](const std::string& _line){ 
         if (_line == "lights") {
             uniforms.printLights();
@@ -1266,49 +1274,122 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
     },
     "lights", "print all light related uniforms"));
 
-    _commands.push_back(Command("light_position", [&](const std::string& _line){ 
-        
+    _commands.push_back(Command("light_type", [&, primaryLight](const std::string& _line){
+        static const char* names[] = { "directional", "point", "spot" };
+        vera::Light* light = primaryLight();
+        if (!light)
+            return false;
         std::vector<std::string> values = vera::split(_line,',');
-        if (values.size() == 4) {
-            if (uniforms.lights.size() == 1)
-                uniforms.setSunPosition( glm::vec3(vera::toFloat(values[1]), vera::toFloat(values[2]), vera::toFloat(values[3])) );
-            
+        if (values.size() == 1) {
+            std::cout << names[light->getLightType()] << std::endl;
             return true;
         }
-        // else if (values.size() == 5) {
-        //     size_t i = vera::toInt(values[1]);
-        //     if (uniforms.lights.size() > i)
-        //         uniforms.lights[i].setPosition(glm::vec3(vera::toFloat(values[2]), vera::toFloat(values[3]), vera::toFloat(values[4])));
+        else if (values.size() == 2) {
+            for (int i = 0; i < 3; i++)
+                if (values[1] == names[i]) {
+                    light->setType((vera::LightType)i);
+                    return true;
+                }
+        }
+        return false;
+    },
+    "light_type[,directional|point|spot]", "get or set the type of light"));
 
-        //     return true;
-        // }
-        else {
-            glm::vec3 pos = uniforms.lights["default"]->getPosition();
+    _commands.push_back(Command("light_position", [&, primaryLight](const std::string& _line){ 
+        vera::Light* light = primaryLight();
+        if (!light)
+            return false;
+        std::vector<std::string> values = vera::split(_line,',');
+        if (values.size() == 4) {
+            glm::vec3 pos(vera::toFloat(values[1]), vera::toFloat(values[2]), vera::toFloat(values[3]));
+            // a directional light is the sun: keep the sky in sync
+            if (light->getLightType() == vera::LIGHT_DIRECTIONAL && uniforms.lights.find("default") != uniforms.lights.end() && light == uniforms.lights["default"])
+                uniforms.setSunPosition(pos);
+            else
+                light->setPosition(pos);
+            return true;
+        }
+        else if (values.size() == 1) {
+            glm::vec3 pos = light->getPosition();
             std::cout << pos.x << ',' << pos.y << ',' << pos.z << std::endl;
             return true;
         }
         return false;
     },
-    "light_position[[,<index>],<x>,<y>,<z>]", "get or set the light position"));
+    "light_position[,<x>,<y>,<z>]", "get or set the light position (for directional lights, the direction it comes from)"));
 
-    _commands.push_back(Command("light_color", [&](const std::string& _line){ 
+    _commands.push_back(Command("light_direction", [&, primaryLight](const std::string& _line){
+        vera::Light* light = primaryLight();
+        if (!light)
+            return false;
         std::vector<std::string> values = vera::split(_line,',');
         if (values.size() == 4) {
-            vera::Light* sun = uniforms.lights["default"];
-            sun->color = glm::vec3(vera::toFloat(values[1]), vera::toFloat(values[2]), vera::toFloat(values[3]));
-            sun->bChange = true;
+            glm::vec3 dir(vera::toFloat(values[1]), vera::toFloat(values[2]), vera::toFloat(values[3]));
+            if (glm::length(dir) == 0.0f) {
+                std::cerr << "light_direction can't be 0,0,0" << std::endl;
+                return false;
+            }
+            if (light->getLightType() == vera::LIGHT_DIRECTIONAL && uniforms.lights.find("default") != uniforms.lights.end() && light == uniforms.lights["default"])
+                uniforms.setSunPosition(-glm::normalize(dir) * std::max(glm::length(light->getPosition()), 1.0f));
+            else
+                light->setDirection(dir);
             return true;
         }
-        // else if (values.size() == 5) {
-        //     size_t i = vera::toInt(values[1]);
-        //     if (uniforms.lights.size() > i) {
-        //         uniforms.lights[i].color = glm::vec3(vera::toFloat(values[2]), vera::toFloat(values[3]), vera::toFloat(values[4]));
-        //         uniforms.lights[i].bChange = true;
-        //     }
-        //     return true;
-        // }
-        else {
-            glm::vec3 color = uniforms.lights["default"]->color;
+        else if (values.size() == 1) {
+            glm::vec3 dir = light->direction;
+            std::cout << dir.x << ',' << dir.y << ',' << dir.z << std::endl;
+            return true;
+        }
+        return false;
+    },
+    "light_direction[,<x>,<y>,<z>]", "get or set the direction the light travels (directional and spot lights)"));
+
+    _commands.push_back(Command("light_look_at", [&, primaryLight](const std::string& _line){
+        vera::Light* light = primaryLight();
+        std::vector<std::string> values = vera::split(_line,',');
+        if (light && values.size() == 4) {
+            glm::vec3 target(vera::toFloat(values[1]), vera::toFloat(values[2]), vera::toFloat(values[3]));
+            glm::vec3 dir = target - light->getPosition();
+            if (glm::length(dir) == 0.0f) {
+                std::cerr << "light_look_at: the target is at the light position" << std::endl;
+                return false;
+            }
+            light->setDirection(dir);
+            return true;
+        }
+        return false;
+    },
+    "light_look_at,<x>,<y>,<z>", "point the light (spot or directional) towards a position"));
+
+    _commands.push_back(Command("light_spot_angle", [&, primaryLight](const std::string& _line){
+        vera::Light* light = primaryLight();
+        if (!light)
+            return false;
+        std::vector<std::string> values = vera::split(_line,',');
+        if (values.size() == 2 || values.size() == 3) {
+            float blend = values.size() == 3 ? vera::toFloat(values[2]) : light->spotBlend;
+            light->setSpotAngle(glm::radians(vera::toFloat(values[1])), blend);
+            return true;
+        }
+        else if (values.size() == 1) {
+            std::cout << glm::degrees(light->spotAngle) << ',' << light->spotBlend << std::endl;
+            return true;
+        }
+        return false;
+    },
+    "light_spot_angle[,<degrees>[,<blend>]]", "get or set the half angle of a spot light cone, and the fraction of it (0..1) that fades out"));
+
+    _commands.push_back(Command("light_color", [&, primaryLight](const std::string& _line){ 
+        vera::Light* light = primaryLight();
+        if (!light)
+            return false;
+        std::vector<std::string> values = vera::split(_line,',');
+        if (values.size() == 4) {
+            light->setColor(vera::toFloat(values[1]), vera::toFloat(values[2]), vera::toFloat(values[3]));
+            return true;
+        }
+        else if (values.size() == 1) {
+            glm::vec3 color = light->color;
             std::cout << color.x << ',' << color.y << ',' << color.z << std::endl;
             return true;
         }
@@ -1316,53 +1397,114 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
     },
     "light_color[,<r>,<g>,<b>]", "get or set the light color"));
 
-    _commands.push_back(Command("light_falloff", [&](const std::string& _line){ 
-         std::vector<std::string> values = vera::split(_line,',');
+    _commands.push_back(Command("light_falloff", [&, primaryLight](const std::string& _line){ 
+        vera::Light* light = primaryLight();
+        if (!light)
+            return false;
+        std::vector<std::string> values = vera::split(_line,',');
         if (values.size() == 2) {
-            vera::Light* sun = uniforms.lights["default"];
-            sun->falloff = vera::toFloat(values[1]);
-            sun->bChange = true;
+            light->setFallOff(vera::toFloat(values[1]));
             return true;
         }
-        // else if (values.size() == 5) {
-        //     size_t i = vera::toInt(values[1]);
-        //     if (uniforms.lights.size() > i) {
-        //         uniforms.lights[i].falloff = vera::toFloat(values[2]);
-        //         uniforms.lights[i].bChange = true;
-        //     }
-        //     return true;
-        // }
-        else {
-            std::cout << uniforms.lights["default"]->falloff << std::endl;
+        else if (values.size() == 1) {
+            std::cout << light->falloff << std::endl;
             return true;
         }
         return false;
     },
-    "light_falloff[,<value>]", "get or set the light falloff distance"));
+    "light_falloff[,<value>]", "get or set the light falloff distance (point and spot lights, 0 or less: none)"));
 
-    _commands.push_back(Command("light_intensity", [&](const std::string& _line){ 
-         std::vector<std::string> values = vera::split(_line,',');
+    _commands.push_back(Command("light_intensity", [&, primaryLight](const std::string& _line){ 
+        vera::Light* light = primaryLight();
+        if (!light)
+            return false;
+        std::vector<std::string> values = vera::split(_line,',');
         if (values.size() == 2) {
-            vera::Light* sun = uniforms.lights["default"];
-            sun->intensity = vera::toFloat(values[1]);
-            sun->bChange = true;
+            light->setIntensity(vera::toFloat(values[1]));
             return true;
         }
-        // else if (values.size() == 5) {
-        //     size_t i = vera::toInt(values[1]);
-        //     if (uniforms.lights.size() > i) {
-        //         uniforms.lights[i].intensity = vera::toFloat(values[2]);
-        //         uniforms.lights[i].bChange = true;
-        //     }
-        //     return true;
-        // }
-        else {
-            std::cout <<  uniforms.lights["default"]->intensity << std::endl;
+        else if (values.size() == 1) {
+            std::cout << light->intensity << std::endl;
             return true;
         }
         return false;
     },
     "light_intensity[,<value>]", "get or set the light intensity"));
+
+    // SHADOWS (every light)
+    _commands.push_back(Command("shadow_resolution", [&, primaryLight](const std::string& _line){
+        std::vector<std::string> values = vera::split(_line,',');
+        if (values.size() == 2) {
+            int size = vera::toInt(values[1]);
+            if (size < 64 || size > 16384) {
+                std::cerr << "shadow_resolution should be between 64 and 16384" << std::endl;
+                return false;
+            }
+            for (vera::LightsMap::iterator it = uniforms.lights.begin(); it != uniforms.lights.end(); ++it)
+                it->second->setShadowResolution(size);
+            return true;
+        }
+        else if (values.size() == 1 && primaryLight()) {
+            vera::Light* light = primaryLight();
+            std::cout << light->getShadowResolution();
+            if (light->getShadowTilesTotal() > 0)
+                std::cout << " (atlas " << light->getShadowMap()->getWidth() << "x" << light->getShadowMap()->getHeight() << ", " << light->getShadowTilesTotal() << " tiles)";
+            std::cout << std::endl;
+            return true;
+        }
+        return false;
+    },
+    "shadow_resolution[,<size>]", "get or set the size of the shadow map of each light: each cascade gets one of this size and each of the six faces of a point light half of it"));
+
+    _commands.push_back(Command("shadow_cascades", [&, primaryLight](const std::string& _line){
+        std::vector<std::string> values = vera::split(_line,',');
+        if (values.size() == 2) {
+            int cascades = vera::toInt(values[1]);
+            if (cascades < 1 || cascades > vera::LIGHT_SHADOW_CASCADES_MAX) {
+                std::cerr << "shadow_cascades should be between 1 and " << vera::LIGHT_SHADOW_CASCADES_MAX << std::endl;
+                return false;
+            }
+            for (vera::LightsMap::iterator it = uniforms.lights.begin(); it != uniforms.lights.end(); ++it)
+                it->second->setShadowCascades(cascades);
+            return true;
+        }
+        else if (values.size() == 1 && primaryLight()) {
+            std::cout << primaryLight()->getShadowCascades() << std::endl;
+            return true;
+        }
+        return false;
+    },
+    "shadow_cascades[,<1-4>]", "get or set the number of cascades of directional shadows: 1 covers the whole scene, more split the view for sharper shadows near the camera"));
+
+    _commands.push_back(Command("shadow_bias", [&, primaryLight](const std::string& _line){
+        std::vector<std::string> values = vera::split(_line,',');
+        if (values.size() == 3) {
+            for (vera::LightsMap::iterator it = uniforms.lights.begin(); it != uniforms.lights.end(); ++it)
+                it->second->setShadowBias(vera::toFloat(values[1]), vera::toFloat(values[2]));
+            return true;
+        }
+        else if (values.size() == 1 && primaryLight()) {
+            std::cout << primaryLight()->getShadowNormalBias() << ',' << primaryLight()->getShadowDepthBias() << std::endl;
+            return true;
+        }
+        return false;
+    },
+    "shadow_bias[,<normal>,<depth>]", "get or set how far (in shadow map texels) lookups move along the normal and towards the light. Raise it against acne, lower it if shadows detach"));
+
+    _commands.push_back(Command("shadow_softness", [&, primaryLight](const std::string& _line){
+        std::vector<std::string> values = vera::split(_line,',');
+        if (values.size() == 2) {
+            for (vera::LightsMap::iterator it = uniforms.lights.begin(); it != uniforms.lights.end(); ++it)
+                it->second->setShadowSoftness(vera::toFloat(values[1]));
+            return true;
+        }
+        else if (values.size() == 1 && primaryLight()) {
+            std::cout << primaryLight()->getShadowSoftness() << std::endl;
+            return true;
+        }
+        return false;
+    },
+    "shadow_softness[,<texels>]", "get or set the radius of the shadow filter in texels (0: hard shadows)"));
 
     // CAMERA
     _commands.push_back(Command("camera_distance", [&](const std::string& _line){ 
@@ -3566,7 +3708,8 @@ void GlslViewer::renderUI() {
                 for (vera::LightsMap::iterator it = uniforms.lights.begin(); it != uniforms.lights.end(); ++it ) {
                     if ( it->second->getShadowMap()->isAllocated() && it->second->getShadowMap()->getDepthTextureId() ) {
                         vera::imageDepth(it->second->getShadowMap(), xOffset, yOffset, xStep, yStep, it->second->getShadowMapFar(), it->second->getShadowMapNear());
-                        vera::textHighlight("u_lightShadowMap", xOffset - xStep, vera::getWindowHeight() - yOffset - yStep, glm::vec4(0.0f, 0.0f, 0.0f, 0.5f));
+                        std::string name = (uniforms.lights.size() == 1 || it->first == "default") ? "u_light" : "u_" + it->first;
+                        vera::textHighlight(name + "ShadowMap", xOffset - xStep, vera::getWindowHeight() - yOffset - yStep, glm::vec4(0.0f, 0.0f, 0.0f, 0.5f));
                         yOffset -= yStep * 2.0;
                     }
                 }

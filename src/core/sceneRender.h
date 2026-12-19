@@ -138,6 +138,7 @@ protected:
     // Light
     std::unique_ptr<vera::Vbo>  m_lightUI_vbo;
     vera::Shader                m_lightUI_shader;
+    vera::BoundingBox           m_casters;      // visible models (before m_origin), what the shadow maps cover
     bool                        m_shadows;
 
     // Background

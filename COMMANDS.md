@@ -165,13 +165,23 @@ glslViewer assets/skull.obj -e model,skull_b,load,assets/skull.obj \
 
 ## Lights
 
+The `light_*` commands act on the primary light (`u_light`); the `shadow_*` ones on every light.
+
 | Command | Description |
 |---|---|
 | `lights` | Print all light-related uniforms. |
-| `light_position[[,<index>],<x>,<y>,<z>]` | Get or set a light's position. |
+| `light_type[,directional\|point\|spot]` | Get or set the type of light. Each casts its own kind of shadows. |
+| `light_position[,<x>,<y>,<z>]` | Get or set the light position. For directional lights, where the sun is (it also sets the direction). |
+| `light_direction[,<x>,<y>,<z>]` | Get or set the direction the light travels (directional and spot lights). |
+| `light_look_at,<x>,<y>,<z>` | Point the light towards a position. |
+| `light_spot_angle[,<degrees>[,<blend>]]` | Get or set the half angle of a spot light's cone and the fraction of it (0..1) that fades out. |
 | `light_color[,<r>,<g>,<b>]` | Get or set the light color. |
-| `light_falloff[,<value>]` | Get or set the light falloff distance. |
+| `light_falloff[,<value>]` | Get or set the falloff distance of point and spot lights (0 or less: none). |
 | `light_intensity[,<value>]` | Get or set the light intensity. |
+| `shadow_resolution[,<size>]` | Get or set the shadow map size: each cascade gets one of this size, each of the six faces of a point light half of it. |
+| `shadow_cascades[,<1-4>]` | Get or set the cascades of directional shadows. 1 covers the whole scene; more give sharper shadows near the camera in large scenes. |
+| `shadow_bias[,<normal>,<depth>]` | Get or set how far (in shadow map texels) lookups move along the normal and towards the light. Raise it against acne, lower it if shadows detach. |
+| `shadow_softness[,<texels>]` | Get or set the radius of the shadow filter in texels (0: hard shadows). |
 
 ## Camera
 
