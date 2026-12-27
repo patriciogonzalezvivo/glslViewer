@@ -1,6 +1,6 @@
 # ORCA
 
-Example made by Johan Ismael of how to connect [ORCA](https://100r.co/pages/orca.html), Ableton (MIDI) and glslViewer (OSC).Open `orca.orca` file on [ORCA](https://100r.co/pages/orca.html) and then:
+Example made by Johan Ismael of how to connect [ORCA](https://github.com/hundredrabbits/Orca), Ableton (MIDI) and glslViewer (OSC).Open `orca.orca` file on [ORCA](https://github.com/hundredrabbits/Orca) and then:
 
 ```
 make orca
