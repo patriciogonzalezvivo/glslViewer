@@ -39,6 +39,7 @@ build_wasm/
 .vscode/*.log
 
 .maggie
+.claude
 
 CMakeFiles
 cmake_install.cmake
