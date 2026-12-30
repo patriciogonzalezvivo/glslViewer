@@ -59,6 +59,7 @@ namespaced by its filename.
 |---|---|---|
 | `--fxaa` | | Use FXAA as a post-process filter. |
 | `-r`, `--fps` | `<fps>` | Cap the maximum FPS. |
+| `--time` | `<seconds>` | Freeze `u_time` to a fixed value (and `u_delta` to 1/60) so renders are deterministic. |
 | `-fullFps` | | Render at full FPS (don't throttle to on-change). |
 | `--verbose` | | Verbose output. |
 

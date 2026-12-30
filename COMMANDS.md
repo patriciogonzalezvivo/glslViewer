@@ -31,6 +31,7 @@ Wherever `on|off` is accepted, `true|false`, `yes|no` and `1|0` work too (case i
 | Command | Description |
 |---|---|
 | `time` | Return `u_time` (elapsed seconds). |
+| `time,<seconds>\|off` | Freeze `u_time` to a fixed value (and `u_delta` to 1/60) for deterministic renders, or resume it with `off`. |
 | `delta` | Return `u_delta` (seconds between frames). |
 | `date` | Return `u_date` as `YYYY, M, D, secs`. |
 | `reset` | Reset the timestamp back to zero. |

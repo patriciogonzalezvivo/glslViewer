@@ -86,7 +86,7 @@ GlslViewer::GlslViewer():
     #endif
 
     // Scene
-    m_view2d(1.0), m_time_offset(0.0),
+    m_view2d(1.0), m_time_offset(0.0), m_fixed_time(-1.0f),
     m_camera_elevation(0.0), m_camera_azimuth(0.0), m_camera_id("default"),
     m_camera_az_constrained(false), m_camera_az_min(-180.0f), m_camera_az_max(180.0f),
     m_camera_el_constrained(false), m_camera_el_min(-89.0f), m_camera_el_max(89.0f),
@@ -126,7 +126,9 @@ GlslViewer::GlslViewer():
     } );
 
     uniforms.functions["u_time"] = UniformFunction( "float", [&](vera::Shader& _shader) {
-        if (vera::getWindowStyle() == vera::EMBEDDED) 
+        if (m_fixed_time >= 0.0f)
+            _shader.setUniform("u_time", m_fixed_time);
+        else if (vera::getWindowStyle() == vera::EMBEDDED) 
             _shader.setUniform("u_time", float(uniforms.getFrame()) * vera::getRestSec());
         else if (isRecording()) 
             _shader.setUniform("u_time", getRecordingTime());
@@ -134,12 +136,14 @@ GlslViewer::GlslViewer():
             _shader.setUniform("u_time", float(vera::getTime()) - m_time_offset);
     }, 
     [&]() {  
-        if (isRecording()) return vera::toString( getRecordingTime() );
+        if (m_fixed_time >= 0.0f) return vera::toString( m_fixed_time );
+        else if (isRecording()) return vera::toString( getRecordingTime() );
         else return vera::toString(vera::getTime() - m_time_offset); 
     } );
 
     uniforms.functions["u_delta"] = UniformFunction("float", [&](vera::Shader& _shader) {
-        if (isRecording()) _shader.setUniform("u_delta", getRecordingDelta());
+        if (m_fixed_time >= 0.0f) _shader.setUniform("u_delta", 1.0f / 60.0f);
+        else if (isRecording()) _shader.setUniform("u_delta", getRecordingDelta());
         else _shader.setUniform("u_delta", float(vera::getDelta()));
     }, 
     [&]() { 
@@ -963,12 +967,20 @@ void GlslViewer::commandsInit(CommandList &_commands ) {
     _commands.push_back(Command("time", [&](const std::string& _line){ 
         if (_line == "time") {
             // Force the output in floats
-            std::cout << std::setprecision(6) << (vera::getTime() - m_time_offset) << std::endl;
+            std::cout << std::setprecision(6) << (m_fixed_time >= 0.0f ? m_fixed_time : (vera::getTime() - m_time_offset)) << std::endl;
             return true;
+        }
+        else {
+            std::vector<std::string> values = vera::split(_line, ',');
+            if (values.size() == 2 && values[0] == "time") {
+                // time,<seconds> freezes u_time (and u_delta = 1/60) for deterministic renders; time,off resumes it
+                m_fixed_time = (values[1] == "off") ? -1.0f : std::max(0.0f, vera::toFloat(values[1]));
+                return true;
+            }
         }
         return false;
     },
-    "time", "return u_time, the elapsed time.", false));
+    "time[,<seconds>|off]", "return u_time, the elapsed time. With a value it freezes u_time to it (deterministic renders), 'off' resumes it.", false));
 
     _commands.push_back(Command("defines", [&](const std::string& _line){ 
         if (_line == "defines") {

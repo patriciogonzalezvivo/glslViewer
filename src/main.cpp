@@ -741,6 +741,13 @@ int main(int argc, char **argv) {
             else
                 std::cout << "Argument '" << argument << "' should be followed by a <pixels>. Skipping argument." << std::endl;
         }
+        else if (   argument == "--time" ) {
+            // fixed u_time for deterministic renders (same as `-e time,<seconds>`)
+            if (++i < argc)
+                commandsArgs.push_back("time," + std::string(argv[i]));
+            else
+                std::cout << "Argument '" << argument << "' should be followed by a <seconds>. Skipping argument." << std::endl;
+        }
         else if (   argument == "-quilt"    || argument == "--quilt" ) {
             if (++i < argc)
                 sandbox.quilt_resolution = vera::toInt(argv[i]);
@@ -2378,6 +2385,7 @@ void printUsage(char * executableName) {
     std::cerr << "      --mcp-broker                # no window: MCP server (stdin/stdout) to launch and drive glslViewer instances started with --mcp-listen" << std::endl;
     std::cerr << "      --mcp-id <id>               # unique id of this MCP session (default: $VERA_MCP_ID or a random one)" << std::endl;
     std::cerr << "      --fps <fps>                 # fix the max FPS" << std::endl;
+    std::cerr << "      --time <seconds>            # freeze u_time to a fixed value (deterministic renders)" << std::endl;
     std::cerr << "      --fxaa                      # set FXAA as postprocess filter" << std::endl;
     std::cerr << "      --quilt <0-15>              # quilt render (HoloPlay)" << std::endl;
     std::cerr << "      --quilt_tile <N>            # render a particular tile of a quilt (HoloPlay)" << std::endl;

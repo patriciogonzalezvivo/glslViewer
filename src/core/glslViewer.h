@@ -3,8 +3,9 @@
 #include "json.hpp"
 #include "vera/ops/fs.h"
 
-#if defined(SUPPORT_MULTITHREAD_RECORDING)
 #include <atomic>
+
+#if defined(SUPPORT_MULTITHREAD_RECORDING)
 #include "thread_pool/thread_pool.hpp"
 #endif
 
@@ -238,6 +239,7 @@ protected:
     // Other state properties
     glm::mat3                       m_view2d;
     float                           m_time_offset;
+    float                           m_fixed_time;
     
     glm::vec3                       m_camera_target;
     float                           m_camera_azimuth;
