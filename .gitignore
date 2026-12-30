@@ -55,3 +55,4 @@ docs/examples
 Debug/
 Release/
 __pycache__
+.vscode/
