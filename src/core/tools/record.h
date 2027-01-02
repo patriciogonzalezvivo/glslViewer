@@ -23,6 +23,7 @@ struct RecordingSettings {
 bool    recordingPipeOpen(const RecordingSettings& _settings, float _start, float _end);
 size_t  recordingPipeFrame( std::unique_ptr<unsigned char[]>&& _pixels );
 void    recordingPipeClose();
+bool    recordingPipeFailed();
 #endif
 bool    recordingPipe();
 

@@ -1787,8 +1787,10 @@ void commandsInit() {
             if (valid) {
                 commandsMutex.lock();
                 sandbox.fastForwardCamera(from);
-                recordingPipeOpen(settings, from, to);
+                const bool started = recordingPipeOpen(settings, from, to);
                 commandsMutex.unlock();
+                if (!started)
+                    return false;
 
                 float pct = 0.0f;
                 while (pct < 1.0f) {
@@ -1799,6 +1801,11 @@ void commandsInit() {
                     console_draw_pct(pct);
                     std::this_thread::sleep_for(std::chrono::milliseconds( vera::getRestMs() ));
                 }
+                commandsMutex.lock();
+                recordingPipeClose();
+                const bool failed = recordingPipeFailed();
+                commandsMutex.unlock();
+                return !failed;
             }
 
             return true;

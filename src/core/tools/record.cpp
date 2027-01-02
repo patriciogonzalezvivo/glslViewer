@@ -7,6 +7,10 @@
 #include <atomic>
 #include <thread>
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <limits>
+#include <mutex>
 
 #include "vera/ops/fs.h"
 #include "vera/ops/string.h"
@@ -15,9 +19,13 @@
 #include "console.h"
 
 #if defined( _WIN32 )
+#include <io.h>
 #define P_CLOSE( file ) _pclose( file )
 #define P_OPEN( cmd ) _popen( cmd, "wb" )  // write binary?
 #else
+#include <unistd.h>
+#include <pthread.h>
+#include <signal.h>
 #define P_CLOSE( file ) pclose( file )
 #define P_OPEN( cmd ) popen( cmd, "w" )
 #endif
@@ -48,12 +56,52 @@ FILE*                       ffmpeg_pipe = nullptr;
 std::atomic<bool>           pipe_isRecording;
 std::thread                 pipe_thread;
 RecordingSettings           pipe_settings;
+std::atomic<bool>           pipe_failed{false};
+std::mutex                  pipe_mutex;
 
 TimePoint                   pipe_start;
 TimePoint                   pipe_lastFrame;
 LockFreeQueue               pipe_frames;
 
-bool recordingPipe() { return (ffmpeg_pipe != nullptr && pipe_isRecording.load()); }
+bool recordingPipe() { return pipe_isRecording.load(); }
+bool recordingPipeFailed() { return pipe_failed.load(); }
+
+static int pendingFrames() {
+    std::lock_guard<std::mutex> lock(pipe_mutex);
+    return pipe_frames.size();
+}
+
+static bool takeFrame(Pixels& pixels) {
+    std::lock_guard<std::mutex> lock(pipe_mutex);
+    return pipe_frames.consume(std::move(pixels));
+}
+
+static std::string quotePath(const std::string& path) {
+#if defined(_WIN32)
+    return "\"" + path + "\"";
+#else
+    std::string quoted = "'";
+    for (char c : path)
+        quoted += c == '\'' ? "'\\''" : std::string(1, c);
+    return quoted + "'";
+#endif
+}
+
+static void closePipe() {
+    if (ffmpeg_pipe == nullptr)
+        return;
+    const int status = P_CLOSE(ffmpeg_pipe);
+    ffmpeg_pipe = nullptr;
+    if (status != 0) {
+        pipe_failed = true;
+        std::cerr << "FFmpeg exited unsuccessfully (status " << status << ")." << std::endl;
+    }
+    if (!pipe_failed.load())
+        std::cout << "Finish saving " << pipe_settings.trg_path << std::endl;
+    console_refresh();
+}
+
+void processFrame();
 
 // From https://github.com/tyhenry/ofxFFmpeg
 bool recordingPipeOpen(const RecordingSettings& _settings, float _start, float _end) {
@@ -62,14 +110,41 @@ bool recordingPipeOpen(const RecordingSettings& _settings, float _start, float _
         return false;
     }
 
-    if (pipe_frames.size() > 0) {
+    if (pendingFrames() > 0) {
         std::cerr << "Can't start recording - previous recording is still processing." << std::endl;
         return false;
     }
 
+    if (pipe_thread.joinable())
+        pipe_thread.join();
+    closePipe();
+    pipe_failed = false;
     pipe_settings = _settings;
     if ( pipe_settings.trg_path.empty() ) {
         std::cerr << "Can't start recording - output path is not set!" << std::endl;
+        return false;
+    }
+
+    std::string directory = vera::getBaseDir(pipe_settings.trg_path);
+    if (directory.empty())
+        directory = ".";
+#if defined(_WIN32)
+    const bool writable = _access(directory.c_str(), 2) == 0;
+#else
+    const bool writable = access(directory.c_str(), W_OK | X_OK) == 0;
+#endif
+    if (!writable || !vera::isFolder(directory) || vera::isFolder(pipe_settings.trg_path)) {
+        std::cerr << "Can't start recording - output destination is not writable." << std::endl;
+        return false;
+    }
+    const size_t limit = std::numeric_limits<size_t>::max();
+    if (pipe_settings.src_width == 0 || pipe_settings.src_height == 0 ||
+        pipe_settings.src_channels != 3 || pipe_settings.trg_width == 0 || pipe_settings.trg_height == 0 ||
+        pipe_settings.src_width > limit / pipe_settings.src_height / pipe_settings.src_channels ||
+        !std::isfinite(pipe_settings.src_fps) || pipe_settings.src_fps <= 0 ||
+        !std::isfinite(pipe_settings.trg_fps) || pipe_settings.trg_fps <= 0 ||
+        !std::isfinite(_start) || !std::isfinite(_end) || _end <= _start) {
+        std::cerr << "Can't start recording - invalid dimensions, frame rate or time range." << std::endl;
         return false;
     }
 
@@ -92,6 +167,19 @@ bool recordingPipeOpen(const RecordingSettings& _settings, float _start, float _
     if ( pipe_settings.ffmpegPath.empty() )
         pipe_settings.ffmpegPath = "ffmpeg";
 
+    const std::string executable = quotePath(pipe_settings.ffmpegPath);
+    if (std::system((executable + " -version > "
+#if defined(_WIN32)
+                     "NUL 2>&1"
+#else
+                     "/dev/null 2>&1"
+#endif
+                     ).c_str()) != 0) {
+        std::cerr << "Can't start recording - FFmpeg is unavailable or failed to start." << std::endl;
+        pipe_failed = true;
+        return false;
+    }
+
     fdelta = 1.0/pipe_settings.src_fps;
     counter = 0;
 
@@ -99,7 +187,7 @@ bool recordingPipeOpen(const RecordingSettings& _settings, float _start, float _
     sec_head = _start;
     sec_end = _end;
 
-    std::string cmd = pipe_settings.ffmpegPath;
+    std::string cmd = executable;
     std::vector<std::string> args = {
         "-y",   // overwrite
         "-an",                                                  // disable audio -- todo: add audio,`
@@ -119,7 +207,7 @@ bool recordingPipeOpen(const RecordingSettings& _settings, float _start, float _
         "-i pipe:",                                             // input source (default pipe)
 
         pipe_settings.trg_args,                                 // custom output args
-        pipe_settings.trg_path                                  // output path
+        quotePath(pipe_settings.trg_path)                       // output path
     };
 
     for ( size_t i = 0; i < args.size(); i++)
@@ -127,9 +215,6 @@ bool recordingPipeOpen(const RecordingSettings& _settings, float _start, float _
             cmd += " " + args[i];
 
     // std::cout << cmd << std::endl;
-
-    if ( ffmpeg_pipe != nullptr )
-        P_CLOSE( ffmpeg_pipe );
 
     ffmpeg_pipe = P_OPEN( cmd.c_str() );
 
@@ -143,67 +228,46 @@ bool recordingPipeOpen(const RecordingSettings& _settings, float _start, float _
         return false;
     }
 
-    return pipe_isRecording = true;
+    pipe_isRecording = true;
+    try {
+        pipe_thread = std::thread(&processFrame);
+    }
+    catch (const std::system_error& error) {
+        pipe_isRecording = false;
+        pipe_failed = true;
+        closePipe();
+        std::cerr << "Unable to start recording worker: " << error.what() << std::endl;
+        return false;
+    }
+    return true;
 }
 
 void processFrame() {
-    while ( pipe_isRecording.load() ) {
-
-        TimePoint lastFrameTime = Clock::now();
-        const float framedur    = 1.f / pipe_settings.src_fps;
-
-        while ( pipe_frames.size() ) {  // allows finish processing queue after we call stop()
-
-            // feed frames at constant fps
-            float delta = Seconds( Clock::now() - lastFrameTime ).count();
-
-            if ( delta >= framedur ) {
-
-                if ( !pipe_isRecording.load() ) {
-                    console_clear();
-                    std::cout << "Don't close. Recording stopped, but still processing " << pipe_frames.size() << " frames" << std::endl;
-                }
-
-                Pixels pixels;
-                if ( pipe_frames.consume( std::move( pixels ) ) && pixels ) {
-                    std::unique_ptr<unsigned char[]> data = std::move( pixels );
-                    const size_t dataLength = pipe_settings.src_width * pipe_settings.src_height * pipe_settings.src_channels;
-                    const size_t written = ffmpeg_pipe ? fwrite( data.get(), sizeof( char ), dataLength, ffmpeg_pipe ) : 0;
-
-                    if ( written <= 0 )
-                        std::cout << "Unable to write the frame." << std::endl;
-
-                    lastFrameTime = Clock::now();
-                }
-
-                console_refresh();
-            }
+#if !defined(_WIN32)
+    // A failed encoder must not terminate the application on a pipe write.
+    sigset_t signals;
+    sigemptyset(&signals);
+    sigaddset(&signals, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &signals, nullptr);
+#endif
+    TimePoint lastFrameTime = Clock::now();
+    while (pipe_isRecording.load() || pendingFrames() > 0) {
+        Pixels pixels;
+        if (!takeFrame(pixels) || !pixels) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
         }
-
-        console_clear();
-        std::cout << "Don't close. Encoding data into " << pipe_settings.trg_path << std::endl;
-        console_refresh();
-
-    }
-    // close ffmpeg pipe once stopped recording
-
-
-    if ( ffmpeg_pipe ) {
-        console_clear();
-        if ( P_CLOSE( ffmpeg_pipe ) < 0 ) {
-            // // get error string from 'errno' code
-            // char errmsg[500];
-            // strerror_s( errmsg, 500, errno );
-            // std::cerr << "Error closing FFmpeg pipe. Error: " << errmsg << std::endl;
-            std::cerr << "Error closing FFmpeg pipe." << std::endl;
+        std::this_thread::sleep_until(lastFrameTime + Seconds(1.f / pipe_settings.src_fps));
+        const size_t length = pipe_settings.src_width * pipe_settings.src_height * pipe_settings.src_channels;
+        if (fwrite(pixels.get(), 1, length, ffmpeg_pipe) != length || fflush(ffmpeg_pipe) != 0) {
+            pipe_failed = true;
+            pipe_isRecording = false;
+            std::cerr << "Unable to write the recording frame." << std::endl;
+            break;
         }
-        else
-            std::cout << "Finish saving " << pipe_settings.trg_path << std::endl;
-        console_refresh();
+        lastFrameTime = Clock::now();
     }
-
-    ffmpeg_pipe   = nullptr;
-    counter = 0;
+    closePipe();
 }
 
 size_t recordingPipeFrame( std::unique_ptr<unsigned char[]>&& _pixels ) {
@@ -212,19 +276,15 @@ size_t recordingPipeFrame( std::unique_ptr<unsigned char[]>&& _pixels ) {
         return 0;
     }
 
-    if ( !ffmpeg_pipe ) {
-        std::cerr << "Can't add new frame - FFmpeg pipe is invalid!" << std::endl;
-        return 0;
-    }
-
     if ( counter == 0 ) {
-        if ( pipe_thread.joinable() ) pipe_thread.join();  //detach();
-        pipe_thread     = std::thread( &processFrame );
         pipe_start      = Clock::now();
         pipe_lastFrame  = pipe_start;
     }
 
-    pipe_frames.produce( std::move(_pixels) );
+    {
+        std::lock_guard<std::mutex> lock(pipe_mutex);
+        pipe_frames.produce(std::move(_pixels));
+    }
     pipe_lastFrame = Clock::now();
 
     size_t written              = 0;
@@ -258,14 +318,18 @@ size_t recordingPipeFrame( std::unique_ptr<unsigned char[]>&& _pixels ) {
 }
 
 void recordingPipeClose() {
+    pipe_isRecording = false;
     frame = false;
     sec = false;
 
     if ( pipe_thread.joinable() )
         pipe_thread.join();
 
-    if ( ffmpeg_pipe != nullptr )
-        P_CLOSE( ffmpeg_pipe );
+    closePipe();
+    Pixels pixels;
+    while (takeFrame(pixels))
+        pixels.reset();
+    counter = 0;
 }
 
 #else
